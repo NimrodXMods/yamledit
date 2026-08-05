@@ -1,0 +1,165 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Dungeon World character sheet (example)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "name",
+    "class",
+    "level",
+    "xp",
+    "hp",
+    "stats"
+  ],
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "class": {
+      "type": "string"
+    },
+    "race": {
+      "type": "string"
+    },
+    "gender": {
+      "type": "string"
+    },
+    "alignment": {
+      "type": "string"
+    },
+    "level": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "xp": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "look": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "str",
+        "dex",
+        "con",
+        "int",
+        "wis",
+        "cha"
+      ],
+      "properties": {
+        "str": {
+          "$ref": "#/definitions/stat"
+        },
+        "dex": {
+          "$ref": "#/definitions/stat"
+        },
+        "con": {
+          "$ref": "#/definitions/stat"
+        },
+        "int": {
+          "$ref": "#/definitions/stat"
+        },
+        "wis": {
+          "$ref": "#/definitions/stat"
+        },
+        "cha": {
+          "$ref": "#/definitions/stat"
+        }
+      }
+    },
+    "hp": {
+      "$ref": "#/definitions/pool"
+    },
+    "load": {
+      "$ref": "#/definitions/pool"
+    },
+    "moves": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "starting": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "advanced": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gear": {
+      "type": "array"
+    },
+    "bonds": {
+      "type": "array"
+    },
+    "spellbook": {
+      "type": "array"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "debilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "weak",
+          "shaky",
+          "sick",
+          "stunned",
+          "confused",
+          "scarred"
+        ]
+      }
+    },
+    "animal_companion": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "definitions": {
+    "stat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "score",
+        "mod"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer"
+        },
+        "mod": {
+          "type": "integer"
+        }
+      }
+    },
+    "pool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "current",
+        "max"
+      ],
+      "properties": {
+        "current": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

@@ -37,7 +37,19 @@ So openness is scoped rather than global:
 This is the same approach Kubernetes CRDs take: closed by default, with specific subtrees
 explicitly marked as preserving unknown fields.
 
-## Format note
+## Formats
 
-`character.schema.yaml` is YAML and `gmsecret.schema.json` is JSON on purpose — `--schema`
-accepts either, and using both here keeps both loader paths covered by the end-to-end tests.
+Each schema ships in both formats, since `--schema` accepts either:
+
+```
+character.schema.yaml    character.schema.json
+gmsecret.schema.yaml     gmsecret.schema.json
+```
+
+The YAML copies carry explanatory comments that JSON cannot, so they are the better ones to
+read and to copy from. The JSON copies are the better ones to feed to tooling that expects
+JSON Schema on disk.
+
+The pairs are equivalent by test — `test_yaml_and_json_versions_are_equivalent` parses both
+and asserts they are identical documents, so editing one and forgetting the other fails the
+suite. **If you change one, change both.**

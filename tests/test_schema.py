@@ -30,6 +30,37 @@ def test_yaml_and_json_schemas_both_load():
     assert schema_mod.compile_schema(str(CLOSED_POOL))
 
 
+@pytest.mark.parametrize("base", ["character", "gmsecret"])
+def test_yaml_and_json_versions_are_equivalent(base):
+    """Each example schema ships in both formats; they must not drift apart.
+
+    The YAML copies carry explanatory comments the JSON cannot, but the parsed
+    documents have to be identical.
+    """
+    as_yaml = schema_mod.load_schema(
+        str(EXAMPLE_SCHEMAS / "{}.schema.yaml".format(base)))
+    as_json = schema_mod.load_schema(
+        str(EXAMPLE_SCHEMAS / "{}.schema.json".format(base)))
+    assert as_yaml == as_json
+
+
+@pytest.mark.parametrize("base", ["character", "gmsecret"])
+@pytest.mark.parametrize("suffix", ["yaml", "json"])
+def test_every_example_schema_compiles(base, suffix):
+    assert schema_mod.compile_schema(
+        str(EXAMPLE_SCHEMAS / "{}.schema.{}".format(base, suffix)))
+
+
+def test_character_template_validates_against_json_form(character, run):
+    assert run(character, "hp.current", "5", "--schema",
+               EXAMPLE_SCHEMAS / "character.schema.json") == 0
+
+
+def test_gmsecret_template_validates_against_yaml_form(gmsecret, run):
+    assert run(gmsecret, "session_number", "+1", "--schema",
+               EXAMPLE_SCHEMAS / "gmsecret.schema.yaml") == 0
+
+
 def test_unreadable_schema_is_reported():
     with pytest.raises(schema_mod.SchemaError, match="cannot read"):
         schema_mod.compile_schema("no_such_schema.json")
