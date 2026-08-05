@@ -228,6 +228,7 @@ Deleting through a multi-match path still needs `--all`, and deletes are atomic 
 | Flag | Effect |
 |---|---|
 | `--help-llm` | print the dense full reference written for LLM callers |
+| `--version` | print the version and exit |
 | `--get` | print values instead of editing |
 | `--delete` | delete every node matched by the given bare paths |
 | `--json` | structured output (`ok`, `edits`/`results`, `schema_violations`) |
@@ -250,6 +251,56 @@ yamledit sheet.yaml 'stats.*.score' 12
 
 Any numeric result at or below zero prints a `WARNING` line, so a character hitting 0 HP can't
 pass unnoticed.
+
+---
+
+## Output and exit codes
+
+**Exit `0` on success, `1` on any failure** — and a failure always means nothing was written.
+Callers can branch on the exit code alone and never need to parse anything.
+
+Human output is one line per change:
+
+```
+sheet.yaml: hp.current  20 -> 16
+WARNING: hp.current is at or below 0
+sheet.yaml: notes  hi -> (deleted)
+```
+
+`--json` gives the same information structured:
+
+```json
+{
+  "ok": true,
+  "file": "sheet.yaml",
+  "dry_run": false,
+  "edits": [
+    {"op": "delta", "path": "hp.current", "old": 20, "new": 16, "warning": null},
+    {"op": "append", "path": "gear", "old": ["rope"], "new": ["rope", "torch"], "warning": null}
+  ]
+}
+```
+
+`schema_violations` appears only when there are any, and `hook` only when a hook actually ran.
+Failures are `{"ok": false, "error": "..."}`. `--get` uses `results` instead of `edits`, with
+`path` and `value` per match.
+
+### The `op` field
+
+Every edit record says what happened, rather than leaving you to infer it:
+
+| `op` | Meaning |
+|---|---|
+| `set` | absolute assignment, including a `=VALUE` clobber |
+| `delta` | numeric `+N` / `-N` applied to the previous value |
+| `append` | `+ITEM` added to a list |
+| `remove` | `-ITEM` taken out of a list |
+| `create` | a path that did not exist, added via `--create` |
+| `delete` | the node was removed |
+
+**Switch on `op` rather than inferring from nulls** — inference is ambiguous in both directions. A
+`create` and a set on a key that was already `null` both report `old: null`; a `delete` and a node
+set to `null` both report `new: null`. Only `op` separates them.
 
 ---
 
@@ -286,12 +337,16 @@ of the file, say) and you don't want the caller to have to remember.
 ```yaml
 # yamledit.yaml, next to yamledit.pyz
 schema: schemas/character.schema.json   # relative paths resolve from THIS file
-schema_mode: error
+schema_mode: error                      # error | warn
+json: false                             # make --json the default
 hook:
   command: [python, render_sheets.py]   # a plain string is also accepted
-  timeout: 30                           # seconds; 0 or null disables it
-  enabled: true
+  timeout: 30                           # seconds; default 30, 0 or null disables it
+  enabled: true                         # default true when a command is present
 ```
+
+Those four keys — `schema`, `schema_mode`, `json`, `hook` — are the whole accepted set; anything
+else is an error.
 
 Discovery, first match wins: `$YAMLEDIT_CONFIG`, then `yamledit.yaml` beside the artifact, then
 `$XDG_CONFIG_HOME/yamledit/config.yaml`, then `~/.config/yamledit/config.yaml`. **Precedence is
