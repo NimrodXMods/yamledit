@@ -90,12 +90,15 @@ OUTPUT
 
 JSON (--json)
   edit/delete: {{"ok": true, "file": F, "dry_run": B,
-                "edits": [{{"path": P, "old": O, "new": N, "warning": W|null,
-                           "deleted": true}}],          // "deleted" only if so
+                "edits": [{{"op": OP, "path": P, "old": O, "new": N,
+                           "warning": W|null}}],
                 "schema_violations": [S]}}               // only if any
   get:         {{"ok": true, "file": F,
                 "results": [{{"path": P, "value": V}}]}}   // one per match
   failure:     {{"ok": false, "error": "..."}}
+  OP is set | delta | append | remove | create | delete. Use it rather than
+  inferring from nulls: a created key and an existing null key both give
+  "old": null, and a deleted node and a node set to null both give "new": null.
   Prefer --json when parsing. Check "ok", or just the exit code.
 
 SCHEMA
@@ -103,6 +106,12 @@ SCHEMA
   the batch and leaves the file untouched. Schemas should be selectively open:
   additionalProperties false on fixed shapes, open where new keys are expected.
   Otherwise a typo like hp.currnet is accepted as a new field.
+
+CONFIG AND HOOKS
+  A deployment may ship a config file that presets --schema and runs a command
+  after each successful write (to regenerate a rendered view, say). Nothing is
+  required of you: it is automatic. A "WARNING: hook ..." line means that
+  command failed, not that your edit failed - the edit was still written.
 
 EXAMPLES
   yamledit c.yaml hp.current -4 xp +1              two edits, one call

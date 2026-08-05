@@ -25,14 +25,27 @@ class OpError(Exception):
     """An edit was rejected: wrong type, missing item, or a refused clobber."""
 
 
+#: Every edit record names its operation explicitly rather than leaving callers
+#: to infer one from null-ness. Inference was ambiguous: a created key and an
+#: existing key whose value was already null both report `old: null`.
+OP_SET = "set"
+OP_DELTA = "delta"
+OP_APPEND = "append"
+OP_REMOVE = "remove"
+OP_CREATE = "create"
+OP_DELETE = "delete"
+
+
 class Edit:
     """One pending change: what it would do, and how to actually do it."""
 
-    def __init__(self, path_label, old, new, warning=None, action=None):
+    def __init__(self, path_label, old, new, warning=None, action=None,
+                 op=OP_SET):
         self.path = path_label
         self.old = old
         self.new = new
         self.warning = warning
+        self.op = op
         self._action = action
 
     def commit(self, node_coords):
@@ -128,7 +141,7 @@ def plan(old_value, raw_value, path_label):
     if raw_value.startswith(CLOBBER_PREFIX):
         new_value = parse_item(raw_value[len(CLOBBER_PREFIX):])
         return Edit(path_label, old_value, new_value,
-                    _zero_warning(new_value, path_label))
+                    _zero_warning(new_value, path_label), op=OP_SET)
 
     if isinstance(old_value, list):
         return _plan_list_op(old_value, raw_value, path_label)
@@ -153,11 +166,13 @@ def plan(old_value, raw_value, path_label):
                  if ("." in raw_value or "e" in raw_value.lower())
                  else int(raw_value))
         new_value = old_value + delta
+        op = OP_DELTA
     else:
         new_value = parse_value(raw_value)
+        op = OP_SET
 
-    return Edit(path_label, old_value, new_value, _zero_warning(
-        new_value, path_label))
+    return Edit(path_label, old_value, new_value,
+                _zero_warning(new_value, path_label), op=op)
 
 
 def _zero_warning(value, path_label):
@@ -183,6 +198,7 @@ def _plan_list_op(old_value, raw_value, path_label):
 
     if op == "+":
         after = before + [item]
+        edit_op = OP_APPEND
 
         def action(node_coords, _item=item):
             # Mutate the CommentedSeq in place; rebuilding it as a plain list
@@ -195,8 +211,9 @@ def _plan_list_op(old_value, raw_value, path_label):
                     item, path_label))
         after = list(before)
         after.remove(item)
+        edit_op = OP_REMOVE
 
         def action(node_coords, _item=item):
             node_coords.node.remove(_item)
 
-    return Edit(path_label, before, after, None, action)
+    return Edit(path_label, before, after, None, action, op=edit_op)

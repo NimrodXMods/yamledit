@@ -3,6 +3,8 @@
 Skipped when dist/ is empty, so `pytest` works on a fresh clone. Run `python
 build.py` first to exercise these.
 """
+import json
+import os
 import shutil
 import subprocess
 import sys
@@ -86,6 +88,42 @@ def test_success_exits_zero(artifact, tmp_path):
     target = tmp_path / "c.yaml"
     shutil.copy(TEMPLATES / "character_template.yaml", target)
     assert invoke(artifact, target, "xp", "+1").returncode == 0
+
+
+@pytest.mark.parametrize("artifact", ARTIFACTS)
+def test_config_is_found_beside_the_artifact(artifact, tmp_path):
+    """The only real check that artifact-adjacent config discovery works.
+
+    Locating "next to the script" differs between the two builds: in the .pyz,
+    __file__ is `.../yamledit.pyz/yamledit/config.py`, and in the
+    self-extracting build it is a synthetic path that does not exist on disk.
+    Copy the artifact somewhere fresh, drop a config beside it, and see whether
+    the hook actually fires.
+    """
+    copied = tmp_path / artifact.name
+    shutil.copy(artifact, copied)
+
+    document = tmp_path / "c.yaml"
+    shutil.copy(TEMPLATES / "character_template.yaml", document)
+
+    (tmp_path / "yamledit.yaml").write_text(
+        "hook:\n  command: [{}, -c, {}]\n".format(
+            json.dumps(sys.executable),
+            json.dumps("import sys; open(sys.argv[1] + '.ran', 'w').write('x')")),
+        encoding="utf-8")
+
+    environment = dict(os.environ)
+    for name in ("YAMLEDIT_CONFIG", "YAMLEDIT_NO_CONFIG", "YAMLEDIT_NO_HOOK",
+                 "YAMLEDIT_HOOK"):
+        environment.pop(name, None)
+
+    result = subprocess.run(
+        [sys.executable, str(copied), str(document), "xp", "+1"],
+        capture_output=True, text=True, env=environment, cwd=str(tmp_path))
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "c.yaml.ran").exists(), (
+        "config beside {} was not discovered".format(artifact.name))
 
 
 def test_bundle_contains_no_native_binaries():

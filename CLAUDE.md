@@ -40,6 +40,16 @@ Five modules under `src/yamledit/`, each with one job:
 - **`yamlio.py`** — round-trip load/save.
 - **`schema.py`** — optional post-edit JSON Schema validation.
 - **`cli.py`** — argparse, the batch driver, and output formatting.
+- **`config.py`** — the optional config file. Note `artifact_directory()`: locating "next to the
+  script" is genuinely awkward, because inside the `.pyz` `__file__` is
+  `.../yamledit.pyz/yamledit/config.py` (the archive is a path *component*, not a directory), and in
+  the self-extracting build `__file__` is the synthetic `<yamledit>/...` the in-memory loader
+  stamps. Hence `sys.argv[0]` first, with an `__file__` walk-up as fallback.
+- **`hooks.py`** — the post-write hook. It fires only after a real write, never on `--get`,
+  `--dry-run`, or a failed batch. A failing hook **must not** change the exit code: the write
+  already succeeded, and reporting failure would tell the model its edit didn't land and invite a
+  retry that corrupts state. `YAMLEDIT_HOOK=1` in the child is the recursion guard — without it a
+  hook that calls yamledit re-triggers itself forever.
 - **`help_llm.py`** — the `--help-llm` reference. This is the documentation LLM callers actually
   read, so it must stay true: `tests/test_help_llm.py` checks its FLAGS section against the real
   parser in both directions. Add a CLI flag and that test fails until it's documented. It is
@@ -84,6 +94,25 @@ Five modules under `src/yamledit/`, each with one job:
   stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the file
   is byte-identical.
 
+## The CLI surface is a budget
+
+**A new config option does not get a CLI flag by default.** Add a flag only when something genuinely
+needs to vary per call. Every flag is a line in `--help-llm`, which every LLM caller reads every
+session, so flags cost context on every invocation forever.
+
+Consequences worth knowing before you add anything:
+
+- Settings that belong to a deployment rather than a call go in the config file. `hook.timeout` and
+  `hook.enabled` have no flag and are not getting one.
+- Controls a human needs occasionally — escape hatches, debugging — are environment variables, which
+  are invisible to `--help-llm`: `YAMLEDIT_CONFIG`, `YAMLEDIT_NO_CONFIG`, `YAMLEDIT_NO_HOOK`,
+  `YAMLEDIT_SHOW_CONFIG`.
+- The config is **not** a mirror of the CLI in either direction. `config.ALLOWED_KEYS` is its own
+  table, deliberately not derived from the argparse parser.
+- The guard flags (`--create`, `--all`) are never settable from config. They are per-call opt-ins
+  precisely because they disable protections; a config could switch them on permanently and
+  invisibly for every future invocation.
+
 ## Versioning
 
 Semver, defined in `src/yamledit/__init__.py` as `__version__` — the single source of truth,
@@ -97,6 +126,12 @@ stock semver:
 | **major** | Required for any compatibility break — a changed flag, path or value syntax, output/JSON shape, or exit-code meaning. Optional for a subjectively large feature addition. |
 | **minor** | Any new feature at all, however small, or a significant functional change. |
 | **patch** | Everything else. Any bugfix, any touching of the code at all — a patch bump is the floor, not an exception. |
+
+One documented exception, so it isn't mistaken for the policy being ignored: `2.1.0` replaced the
+`deleted` flag in JSON records with an explicit `op` field — an output-contract break that would
+normally force a major. It was taken as a minor because 2.x had never been released or consumed and
+the shape was still in flux. **That latitude is now spent**: the output shape is settled, and
+breaking it from here does require a major.
 
 `2.0.0` is the rewrite of the original single-file script; that rewrite broke compatibility
 (new flags, `=` clobber syntax, YAML Path grammar), hence the major.

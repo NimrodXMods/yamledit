@@ -1,9 +1,13 @@
 """Command-line interface: batch edits, queries, and machine-readable output."""
 import argparse
 import json
+import os
 import sys
 
-from yamledit import __version__, help_llm, ops, paths, schema as schema_mod, yamlio
+from yamledit import (
+    __version__, config as config_mod, help_llm, hooks, ops, paths,
+    schema as schema_mod, yamlio,
+)
 
 USAGE_EPILOG = """\
 PATH accepts the full YAML Path grammar (dot or /slash notation):
@@ -105,7 +109,9 @@ def build_parser():
                         help="print current values instead of editing")
     parser.add_argument("--delete", action="store_true",
                         help="delete every node matched by the given bare PATHs")
-    parser.add_argument("--json", action="store_true",
+    # default=None, not False: it lets apply_to() tell "not given" from
+    # "given as false", so config never overrides an explicit flag.
+    parser.add_argument("--json", action="store_true", default=None,
                         help="emit machine-readable JSON results")
     parser.add_argument("--dry-run", action="store_true",
                         help="report what would change, write nothing")
@@ -116,7 +122,7 @@ def build_parser():
     parser.add_argument("--schema", metavar="FILE",
                         help="validate the edited document against a JSON Schema")
     parser.add_argument("--schema-mode", choices=("error", "warn"),
-                        default="error",
+                        default=None,
                         help="error (default) aborts the write; warn writes anyway")
     return parser
 
@@ -201,7 +207,8 @@ def apply_edits(args, processor):
             value = ops.parse_value(raw_value)
             processor.set_value(path, value)
             records.append({
-                "path": path, "old": None, "new": value, "warning": None})
+                "op": ops.OP_CREATE, "path": path, "old": None, "new": value,
+                "warning": None})
             continue
 
         if raw_value == ops.DELETE_SENTINEL:
@@ -212,6 +219,7 @@ def apply_edits(args, processor):
             edit = ops.plan(node.node, raw_value, paths.describe(node, path))
             edit.commit(node)
             records.append({
+                "op": edit.op,
                 "path": edit.path,
                 "old": schema_mod.to_plain(edit.old),
                 "new": schema_mod.to_plain(edit.new),
@@ -224,10 +232,10 @@ def apply_edits(args, processor):
 def delete_matches(processor, matches, path):
     """Remove already-resolved nodes, recording what was there first."""
     records = [{
+        "op": ops.OP_DELETE,
         "path": paths.describe(node, path),
         "old": schema_mod.to_plain(paths.value_of(node)),
         "new": None,
-        "deleted": True,
         "warning": None,
     } for node in matches]
     processor.delete_gathered_nodes(matches)
@@ -251,24 +259,36 @@ def run_delete(args, data, processor):
     return finalize(args, data, records)
 
 
+def payload(results, args):
+    """Build the JSON object.
+
+    Used both by --json and as the hook's stdin, so the two can never disagree
+    and --json doubles as a way to preview what a hook will receive. It carries
+    deltas only - path, old and new per edit - never the document's contents.
+    """
+    body = {
+        "ok": True,
+        "file": args.file,
+        "dry_run": bool(args.dry_run),
+        "edits": results["edits"],
+    }
+    if results.get("schema_violations"):
+        body["schema_violations"] = results["schema_violations"]
+    if results.get("hook"):
+        body["hook"] = results["hook"]
+    return body
+
+
 def report(results, args):
     """Emit results in either human or JSON form."""
     if args.json:
-        payload = {
-            "ok": True,
-            "file": args.file,
-            "dry_run": args.dry_run,
-            "edits": results["edits"],
-        }
-        if results["schema_violations"]:
-            payload["schema_violations"] = results["schema_violations"]
-        json.dump(payload, sys.stdout, indent=2, default=str)
+        json.dump(payload(results, args), sys.stdout, indent=2, default=str)
         sys.stdout.write("\n")
         return
 
     prefix = "[dry-run] " if args.dry_run else ""
     for edit in results["edits"]:
-        shown = "(deleted)" if edit.get("deleted") else edit["new"]
+        shown = "(deleted)" if edit["op"] == ops.OP_DELETE else edit["new"]
         print("{}{}: {}  {} -> {}".format(
             prefix, args.file, edit["path"], edit["old"], shown))
         if edit["warning"]:
@@ -297,7 +317,11 @@ def run_edit(args, data, processor):
 
 
 def finalize(args, data, edits):
-    """Validate the edited document, then write it. Shared by edit and delete."""
+    """Validate the edited document, write it, then fire any hook.
+
+    Shared by edit and delete. The hook runs last and only if the write actually
+    happened, so it never sees a document that was rolled back.
+    """
     violations = []
     if args.schema:
         try:
@@ -310,14 +334,25 @@ def finalize(args, data, edits):
                 "schema validation failed: {} (nothing was written)".format(
                     "; ".join(violations)), args.json)
 
-    if not args.dry_run:
-        try:
-            yamlio.save(args.file, data)
-        except OSError as exc:
-            return fail("could not write {}: {}".format(args.file, exc),
-                        args.json)
+    results = {"edits": edits, "schema_violations": violations}
 
-    report({"edits": edits, "schema_violations": violations}, args)
+    if args.dry_run:
+        report(results, args)
+        return 0
+
+    try:
+        yamlio.save(args.file, data)
+    except OSError as exc:
+        return fail("could not write {}: {}".format(args.file, exc), args.json)
+
+    # Only now, with the write on disk, may a hook run.
+    if hooks.should_run(args.config):
+        hook_result = hooks.run(args.config, args.file, payload(results, args))
+        if hook_result is not None:
+            hooks.warn(hook_result)
+            results["hook"] = hook_result
+
+    report(results, args)
     return 0
 
 
@@ -334,6 +369,18 @@ def main(argv=None):
         return 0
 
     args = build_parser().parse_args(preprocess_argv(argv))
+
+    try:
+        args.config = config_mod.load()
+    except config_mod.ConfigError as exc:
+        # A broken config must never be shrugged off: it may be the thing that
+        # was supposed to be validating or rendering the document.
+        args.config = config_mod.Config()
+        return fail(str(exc), args.json)
+
+    if os.environ.get(config_mod.ENV_SHOW_CONFIG):
+        print(config_mod.describe(args.config), file=sys.stderr)
+    config_mod.apply_to(args, args.config)
 
     if not args.args:
         return fail("no PATH given", args.json)

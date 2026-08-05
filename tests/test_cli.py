@@ -88,7 +88,7 @@ def test_json_output(character, run, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert payload["edits"][0] == {
-        "path": "xp", "old": 0, "new": 2, "warning": None}
+        "op": "delta", "path": "xp", "old": 0, "new": 2, "warning": None}
 
 
 def test_json_error_output(character, run, capsys):

@@ -277,6 +277,65 @@ test fixtures and examples, **not canonical**.
 
 ---
 
+## Config file and hooks
+
+A deployment can ship a `yamledit.yaml` beside the artifact to preset options and run a command
+after every successful write — useful when something downstream needs regenerating (an HTML view
+of the file, say) and you don't want the caller to have to remember.
+
+```yaml
+# yamledit.yaml, next to yamledit.pyz
+schema: schemas/character.schema.json   # relative paths resolve from THIS file
+schema_mode: error
+hook:
+  command: [python, render_sheets.py]   # a plain string is also accepted
+  timeout: 30                           # seconds; 0 or null disables it
+  enabled: true
+```
+
+Discovery, first match wins: `$YAMLEDIT_CONFIG`, then `yamledit.yaml` beside the artifact, then
+`$XDG_CONFIG_HOME/yamledit/config.yaml`, then `~/.config/yamledit/config.yaml`. **Precedence is
+CLI > config > default**, so an explicit flag always wins.
+
+The config is deliberately *not* a mirror of the CLI. It carries settings that have no flag
+(`hook.timeout`, `hook.enabled`), and the safety guards `--create` and `--all` can never be set
+from it — they're per-call opt-ins precisely because they relax protections, and a config could
+switch them on permanently and invisibly. Trying to set them is a hard error. So is any unknown
+key, or malformed YAML: a broken config fails loudly rather than being ignored.
+
+### The hook contract
+
+Hooks run **only after a write actually happened** — never on `--get`, `--dry-run`, or a failed
+batch — once per invocation, not per edit. The hook receives:
+
+- the edited file's path as its **final argument**;
+- `YAMLEDIT_FILE`, `YAMLEDIT_PATHS` (newline-separated), `YAMLEDIT_VERSION`, `YAMLEDIT_HOOK=1` in
+  its **environment**;
+- the `--json` payload on **stdin** — deltas only (`op`, `path`, `old`, `new`), never file
+  contents. Run the same edit with `--json` to see exactly what a hook will get.
+
+A failing hook **warns on stderr but does not change yamledit's exit code**. The write already
+succeeded, and reporting failure would tell a caller its edit didn't land and invite a retry that
+corrupts state. Timeouts are killed and warned about. `YAMLEDIT_HOOK=1` also acts as a recursion
+guard, so a hook that itself calls yamledit runs exactly once instead of forever.
+
+### Environment variables
+
+These stay off the CLI on purpose — every flag is a line in `--help-llm` that every LLM caller
+reads every session.
+
+| Variable | Effect |
+|---|---|
+| `YAMLEDIT_CONFIG` | use this config file |
+| `YAMLEDIT_NO_CONFIG` | skip config discovery entirely |
+| `YAMLEDIT_NO_HOOK` | load config normally but never run hooks |
+| `YAMLEDIT_SHOW_CONFIG` | print the resolved config and its source to stderr |
+
+> **A config file beside the binary means arbitrary code execution on every edit.** Whoever can
+> write that file chooses what runs. That's fine when you control the directory — which is the
+> intended deployment — but treat an unfamiliar `yamledit.yaml` the way you'd treat an unfamiliar
+> script, and use `YAMLEDIT_NO_CONFIG=1` to bypass it.
+
 ## Gotchas
 
 - **Git Bash mangles slash-notation paths.** MSYS path conversion silently turns `/hp/current`
