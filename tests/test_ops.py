@@ -55,6 +55,17 @@ def test_bare_structured_value_against_a_mapping_is_refused():
         ops.plan({"a": 1}, "{b: 2}", "m")
 
 
+def test_bare_scalar_against_a_mapping_is_refused():
+    """`hp 20` would silently destroy the whole {current, max} mapping."""
+    with pytest.raises(ops.OpError, match="is a mapping"):
+        ops.plan({"current": 20, "max": 20}, "20", "hp")
+
+
+def test_delta_against_a_mapping_is_refused():
+    with pytest.raises(ops.OpError, match="is a mapping"):
+        ops.plan({"current": 20, "max": 20}, "-4", "hp")
+
+
 def test_list_append_and_remove():
     assert ops.plan(["rope"], "+torch", "gear").new == ["rope", "torch"]
     assert ops.plan(["rope", "torch"], "-rope", "gear").new == ["torch"]

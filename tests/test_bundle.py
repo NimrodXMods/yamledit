@@ -61,6 +61,25 @@ def test_both_artifacts_agree(tmp_path):
     assert outputs[0] == outputs[1]
 
 
+@pytest.mark.parametrize("artifact", ARTIFACTS)
+def test_failure_exits_nonzero(artifact, tmp_path):
+    """A caller detects failure by exit code, so it has to be right.
+
+    zipapp's own generated entry point calls main() and discards the result,
+    which silently made every .pyz failure look like a success.
+    """
+    target = tmp_path / "c.yaml"
+    shutil.copy(TEMPLATES / "character_template.yaml", target)
+    assert invoke(artifact, target, "no.such.path", "1").returncode == 1
+
+
+@pytest.mark.parametrize("artifact", ARTIFACTS)
+def test_success_exits_zero(artifact, tmp_path):
+    target = tmp_path / "c.yaml"
+    shutil.copy(TEMPLATES / "character_template.yaml", target)
+    assert invoke(artifact, target, "xp", "+1").returncode == 0
+
+
 def test_bundle_contains_no_native_binaries():
     """The bundles are portable only because everything inside is pure Python."""
     offenders = [

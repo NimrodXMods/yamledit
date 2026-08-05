@@ -133,14 +133,16 @@ def plan(old_value, raw_value, path_label):
     if isinstance(old_value, list):
         return _plan_list_op(old_value, raw_value, path_label)
 
-    # A structured literal reaching the absolute-set branch would be stored as
-    # a quoted string, silently replacing a mapping with text that merely looks
-    # like it. Refuse, and point at the form that actually means it.
-    if isinstance(old_value, dict) and raw_value[:1] in "{[":
+    # Any bare assignment onto a mapping would destroy the whole mapping: a
+    # scalar replaces it outright, and a '{...}' literal is worse still,
+    # becoming a quoted string that merely looks like a mapping. Overwriting a
+    # collection is only ever allowed through the explicit '=' form.
+    if isinstance(old_value, dict):
+        detail = (" (a bare {!r} would be stored as a string)".format(
+            raw_value[0]) if raw_value[:1] in "{[" else "")
         raise OpError(
-            "{!r} is a mapping; a bare {!r} would be stored as a string. Use "
-            "={} to replace it, or edit a key inside it".format(
-                path_label, raw_value[0], raw_value))
+            "{!r} is a mapping{}; use ={} to replace it, or edit a key inside "
+            "it".format(path_label, detail, raw_value))
 
     if is_delta(raw_value):
         if not _is_number(old_value):

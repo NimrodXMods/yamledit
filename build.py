@@ -29,8 +29,6 @@ DIST = ROOT / "dist"
 STAGE = ROOT / "build" / "stage"
 REQUIREMENTS = ROOT / "requirements.txt"
 
-ENTRY_POINT = "yamledit.cli:main"
-
 # Pruned from the staged tree: metadata, caches, type stubs, and yamlpath's
 # seven console-script commands, none of which we expose.
 # "bin"/"Scripts" hold the console-script wrappers pip generates, which on
@@ -142,14 +140,29 @@ def assert_pure_python():
     log("verified staged tree is pure Python")
 
 
+#: zipapp's own generated entry point is `import yamledit.cli; yamledit.cli.main()`
+#: - it throws the return value away, so the archive would always exit 0 and
+#: every failure would look like a success to whatever is driving the tool.
+#: Supplying our own __main__.py is the fix; create_archive() uses it when no
+#: `main=` is given.
+ARCHIVE_ENTRY_POINT = '''\
+import sys
+
+from yamledit.cli import main
+
+sys.exit(main())
+'''
+
+
 def build_pyz():
     target = DIST / "yamledit.pyz"
     log("writing {}".format(target.name))
+    (STAGE / "__main__.py").write_text(ARCHIVE_ENTRY_POINT, encoding="utf-8")
     # Source .py files are archived, never .pyc: bytecode is tied to one
     # interpreter's magic number, which would destroy the "runs on whatever
     # Python is present" property this bundle exists to provide.
     zipapp.create_archive(
-        STAGE, target=target, main=ENTRY_POINT, compressed=True,
+        STAGE, target=target, compressed=True,
         interpreter="/usr/bin/env python3")
     return target
 
