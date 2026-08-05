@@ -29,6 +29,35 @@ def build_processor(data):
     return Processor(ConsolePrinter(log_args), data)
 
 
+def whitespace_hint(path):
+    """Explain a path that yamlpath silently stripped the spaces out of.
+
+    In the YAML Path grammar an unquoted search value ends at whitespace, so
+    `[name=Wound-grown livestock predator]` searches for the run-together
+    'Wound-grownlivestockpredator' and matches nothing. The value has to be
+    quoted *inside* the path - shell quoting is stripped long before we see it,
+    so the usual single quotes around the whole argument do not help.
+
+    This is upstream grammar, not something we can fix without re-implementing
+    the path parser we deliberately delegate. So a failed lookup explains it
+    instead. Returns '' when it does not apply.
+
+    Detection compares the input against yamlpath's own round-trip: a correctly
+    quoted value comes back with its spaces escaped (`\\ `), a stripped one
+    comes back with them gone entirely.
+    """
+    if " " not in path:
+        return ""
+    try:
+        rendered = str(YAMLPath(path))
+    except YAMLPathException:
+        return ""
+    if " " in rendered or "\\ " in rendered:
+        return ""
+    return (" (note: the spaces were dropped - an unquoted search value ends at "
+            "whitespace; quote it inside the path, e.g. [name=\"two words\"])")
+
+
 def resolve(processor, path, mustexist=True):
     """Return the NodeCoords matching `path`.
 
@@ -59,10 +88,12 @@ def resolve_for_write(processor, path, allow_multi=False):
         # yamlpath raises rather than returning empty for an unmatched path.
         # The caller has already checked the syntax, so this means "not found".
         raise PathError(
-            "{!r} does not exist (use --create to add it)".format(path)) from exc
+            "{!r} does not exist (use --create to add it){}".format(
+                path, whitespace_hint(path))) from exc
     if not matches:
         raise PathError(
-            "{!r} does not exist (use --create to add it)".format(path))
+            "{!r} does not exist (use --create to add it){}".format(
+                path, whitespace_hint(path)))
     if len(matches) > 1 and not allow_multi:
         raise PathError(
             "{!r} matches {} nodes; pass --all to edit them all, or narrow the "

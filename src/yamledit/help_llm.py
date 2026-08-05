@@ -32,7 +32,9 @@ N calls to change N fields.
 ORDERING AND ATOMICITY
   Edits apply in order and each sees the previous one's result, so `xp +1 xp +1`
   adds 2. Everything happens in memory; the file is written once at the end. Any
-  failure -> nothing is written, file is byte-identical. --dry-run to preview.
+  failure -> nothing is written, file is byte-identical. There is no partial
+  write to recover from, so just make the edit: a failed call costs nothing and
+  reports exactly what was wrong.
 
 PATH SYNTAX (subset shown; full spec: {spec_url})
   key.sub            mapping key            /key/sub is equivalent
@@ -40,6 +42,13 @@ PATH SYNTAX (subset shown; full spec: {spec_url})
   parent.*           every immediate child
   **.key             deep traversal at any depth
   [key=value]        search; ops = ^ $ % < > <= >= =~ ; negate [!key=value]
+  [key="two words"]  a search value containing spaces MUST be quoted inside the
+                     path. Unquoted, it ends at the first space and the rest is
+                     dropped, so the search silently looks for the run-together
+                     text and matches nothing. Shell quotes do not count - they
+                     are gone before yamledit sees the path. Names with spaces
+                     are common, so this is the usual cause of a search that
+                     "should" match.
   [has_child(k)] [max(k)] [min(k)] [distinct()] [unique()] [parent()] [name()]
   [0:3]              slice
   (a)+(b)            collectors, combine with + - &
@@ -117,7 +126,7 @@ EXAMPLES
   yamledit c.yaml hp.current -4 xp +1              two edits, one call
   yamledit c.yaml 'stats.*.score' --get            all six, labelled
   yamledit c.yaml 'stats.*.score' 12 --all         write all six
-  yamledit g.yaml 'fronts[name=Cabal].dangers[0].portents[1].checked' true
+  yamledit g.yaml 'fronts[name="The Hollow Cabal"].dangers[0].checked' true
   yamledit g.yaml session_log +@recap.yaml         prose entry from a file
   yamledit c.yaml gear '=[]'                       empty a list
   yamledit c.yaml notes '!delete' xp +1            delete and edit together

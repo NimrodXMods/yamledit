@@ -103,3 +103,35 @@ def test_multi_match_write_allowed_with_all(processor):
 def test_missing_path_suggests_create(processor):
     with pytest.raises(paths.PathError, match="--create"):
         paths.resolve_for_write(processor, "hp.currnet")
+
+
+# A search value containing spaces must be quoted inside the path: unquoted, the
+# grammar ends the value at the first space and drops the rest, so the search
+# looks for run-together text and matches nothing. That is upstream behaviour we
+# document rather than change, so what is tested here is that the quoted form
+# works and that the unquoted one explains itself.
+
+def test_quoted_search_value_with_spaces_matches(tmp_path):
+    doc = tmp_path / "m.yaml"
+    doc.write_text(
+        "monster_types:\n"
+        "  - name: Ghoul\n    hp: 10\n"
+        "  - name: Wound-grown livestock predator\n    hp: 14\n",
+        encoding="utf-8")
+    proc = paths.build_processor(yamlio.load(doc))
+    assert values(
+        proc, 'monster_types[name="Wound-grown livestock predator"].hp') == [14]
+    assert values(
+        proc, "monster_types[name='Wound-grown livestock predator'].hp") == [14]
+
+
+def test_unquoted_search_value_with_spaces_explains_itself(processor):
+    with pytest.raises(paths.PathError, match="spaces were dropped"):
+        paths.resolve_for_write(processor, "gear[name=two words]")
+
+
+def test_whitespace_hint_does_not_fire_on_correct_paths():
+    """The hint must stay quiet whenever the spaces actually survived."""
+    for path in ('a[name="two words"]', "a[name='two words']",
+                 '"key with space".sub', "stats.*.score", "fronts[name=Cabal]"):
+        assert paths.whitespace_hint(path) == "", path

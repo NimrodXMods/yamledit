@@ -145,10 +145,11 @@ def run_get(args, processor):
         try:
             matches = paths.resolve(processor, path, mustexist=True)
         except paths.PathError as exc:
-            return fail(str(exc), args.json)
-        if not matches:
-            return fail("{!r} does not exist in {}".format(path, args.file),
+            return fail("{}{}".format(exc, paths.whitespace_hint(path)),
                         args.json)
+        if not matches:
+            return fail("{!r} does not exist in {}{}".format(
+                path, args.file, paths.whitespace_hint(path)), args.json)
         for node in matches:
             results.append({
                 "path": paths.describe(node, path),
