@@ -76,6 +76,18 @@ def parse_value(raw):
         return raw
 
 
+def strip_clobber(raw):
+    """Remove a leading CLOBBER_PREFIX, if there is one.
+
+    Shared with the CLI's --create branch, which does not go through plan() but
+    must strip the prefix identically - leaving it on stored a literal '=' at
+    the front of the value.
+    """
+    if raw.startswith(CLOBBER_PREFIX):
+        return raw[len(CLOBBER_PREFIX):]
+    return raw
+
+
 def _load_yaml_fragment(text):
     """Parse a YAML fragment in round-trip mode, so block scalars survive."""
     return YAML(typ="rt").load(text)
@@ -139,7 +151,7 @@ def plan(old_value, raw_value, path_label):
     3. Otherwise -> absolute set.
     """
     if raw_value.startswith(CLOBBER_PREFIX):
-        new_value = parse_item(raw_value[len(CLOBBER_PREFIX):])
+        new_value = parse_item(strip_clobber(raw_value))
         return Edit(path_label, old_value, new_value,
                     _zero_warning(new_value, path_label), op=OP_SET)
 

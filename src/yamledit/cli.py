@@ -204,8 +204,17 @@ def apply_edits(args, processor):
                 raise paths.PathError(
                     "{!r} does not exist; --create can only set an absolute "
                     "value, not apply {!r}".format(path, raw_value))
-            value = ops.parse_value(raw_value)
-            processor.set_value(path, value)
+            value = ops.parse_item(ops.strip_clobber(raw_value))
+            if isinstance(value, (dict, list)):
+                # set_value() stringifies a collection into a quoted scalar, so
+                # the structure has to be assigned into the ruamel parent the
+                # same way Edit.commit does. Creating the key as null first is
+                # what gives us a parent and parentref to assign through.
+                processor.set_value(path, None)
+                node = paths.resolve_for_write(processor, path)[0]
+                node.parent[node.parentref] = value
+            else:
+                processor.set_value(path, value)
             records.append({
                 "op": ops.OP_CREATE, "path": path, "old": None, "new": value,
                 "warning": None})

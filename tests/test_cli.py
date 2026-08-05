@@ -114,6 +114,38 @@ def test_create_adds_a_nested_key(character, run):
     assert load(character)["coin"]["gold"] == 42
 
 
+def test_create_writes_a_real_list(character, run):
+    """--create must store structure as structure, not as a quoted string.
+
+    Asserted against the file on disk rather than the printed record: the bug
+    this covers reported a correctly-parsed list while writing a string, so a
+    test on the record or the exit code would have passed throughout.
+    """
+    assert run(character, "active_combat", "=[{monster: Ghoul, hp: 9}]",
+               "--create") == 0
+    assert load(character)["active_combat"] == [{"monster": "Ghoul", "hp": 9}]
+    assert "'=" not in character.read_text(encoding="utf-8")
+    # And the created structure is addressable by a follow-up edit.
+    assert run(character, "active_combat[0].hp", "-4") == 0
+    assert load(character)["active_combat"][0]["hp"] == 5
+
+
+def test_create_writes_a_real_mapping(character, run):
+    assert run(character, "scratch", "={x: 1}", "--create") == 0
+    assert load(character)["scratch"] == {"x": 1}
+
+
+def test_create_writes_a_bare_collection(character, run):
+    """The bare '[...]' form has no existing collection to endanger."""
+    assert run(character, "spells", "[fireball, shield]", "--create") == 0
+    assert load(character)["spells"] == ["fireball", "shield"]
+
+
+def test_create_strips_the_clobber_prefix_from_scalars(character, run):
+    assert run(character, "title", "=Ghoulbane", "--create") == 0
+    assert load(character)["title"] == "Ghoulbane"
+
+
 def test_create_refuses_a_delta(character, run):
     """There is no current value for a delta to be applied to."""
     assert run(character, "coin.gold", "+5", "--create") == 1
