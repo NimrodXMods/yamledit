@@ -84,6 +84,27 @@ Five modules under `src/yamledit/`, each with one job:
   stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the file
   is byte-identical.
 
+## Versioning
+
+Semver, defined in `src/yamledit/__init__.py` as `__version__` — the single source of truth,
+surfaced by `--version` and in the `--help-llm` header.
+
+**Bump it in the same commit as the change.** The thresholds here are deliberately lower than
+stock semver:
+
+| Part | When |
+|---|---|
+| **major** | Required for any compatibility break — a changed flag, path or value syntax, output/JSON shape, or exit-code meaning. Optional for a subjectively large feature addition. |
+| **minor** | Any new feature at all, however small, or a significant functional change. |
+| **patch** | Everything else. Any bugfix, any touching of the code at all — a patch bump is the floor, not an exception. |
+
+`2.0.0` is the rewrite of the original single-file script; that rewrite broke compatibility
+(new flags, `=` clobber syntax, YAML Path grammar), hence the major.
+
+Note the compatibility surface is unusually wide here: LLM callers depend on the flags, the
+`FILE: PATH  OLD -> NEW` line format, the JSON keys, and the exit codes. Changing any of those
+is a major bump even if the Python API is untouched.
+
 ## Conventions
 
 - Errors go to stderr and return 1; success prints one `file: path  old -> new` line per edit.

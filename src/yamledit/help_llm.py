@@ -10,7 +10,7 @@ grammar is summarised rather than reproduced; the full specification is a URL.
 YAMLPATH_SPEC_URL = "https://github.com/wwkimball/yamlpath/wiki"
 
 LLM_HELP = """\
-yamledit - read and edit YAML files by path, without loading the whole file.
+yamledit {version} - read and edit YAML files by path, without loading the whole file.
 
 Comments, quoting, flow style and blank lines are preserved. Multi-line strings
 are written as `|` block scalars.
@@ -71,6 +71,7 @@ RULES THAT CAUSE REFUSAL (all exit 1)
   expensive than a failed call. Read the error; it names the fix.
 
 FLAGS
+  --version          print the version and exit
   --get              print values instead of editing
   --delete           delete the nodes matched by the given bare paths
   --json             machine-readable output (see below)
@@ -117,4 +118,7 @@ EXAMPLES
 
 def render():
     """Return the reference text with its placeholders filled in."""
-    return LLM_HELP.format(spec_url=YAMLPATH_SPEC_URL)
+    from yamledit import __version__
+
+    return LLM_HELP.format(
+        spec_url=YAMLPATH_SPEC_URL, version=__version__)

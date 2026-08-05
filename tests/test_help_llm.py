@@ -12,7 +12,7 @@ from yamledit.cli import build_parser
 def test_renders_without_a_file_argument(run, capsys):
     """It must be callable with nothing else; FILE is otherwise required."""
     assert run("--help-llm") == 0
-    assert "yamledit - read and edit YAML files by path" in capsys.readouterr().out
+    assert "read and edit YAML files by path" in capsys.readouterr().out
 
 
 def test_spec_url_is_present_not_the_whole_grammar(capsys, run):
