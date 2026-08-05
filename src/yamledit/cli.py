@@ -90,6 +90,49 @@ def preprocess_argv(argv):
     return flags + ["--"] + positionals
 
 
+def option_like_paths(args):
+    """Report any PATH that is really a misplaced option.
+
+    Everything after an explicit `--` is positional, so `-- p v --schema S.yaml`
+    silently becomes two edits, the second creating a key named '--schema'. With
+    --create that exits 0, writes junk into the document, and skips the schema
+    check the caller asked for - three failures at once, none of them visible.
+
+    Only PATHs are inspected, never VALUEs: `--foo` is a legitimate value, being
+    the removal of the list item '-foo'.
+
+    Note callers do not need `--` in the first place - preprocess_argv routes a
+    dashed value to the positionals wherever it appears. That is worth saying in
+    the error, because reaching for `--` is what causes this.
+    """
+    checked = args.args if (args.get or args.delete) else args.args[0::2]
+    return [token for token in checked
+            if token in BOOLEAN_FLAGS or token in VALUE_FLAGS
+            or token.startswith("--")]
+
+
+def swallowed_value_flags(args):
+    """Report a guard flag that ended up as a VALUE and so never took effect.
+
+    option_like_paths() catches these at a PATH position; at a VALUE position
+    the pair count still looks right, and `--schema` silently validating nothing
+    is exactly the kind of quiet non-enforcement worth an error of its own.
+
+    Reported without consulting the parsed flag: --schema-mode's default is
+    truthy, so "did it take effect?" cannot be asked that way.
+
+    Long options only, and only ones we actually define. An unknown '--foo' stays
+    a value, because that is the removal of the list item '-foo'; and '-h' is
+    excluded for the same reason, being indistinguishable from removing 'h'.
+    A value literally equal to '--schema' or '--json' is not a real use.
+    """
+    if args.get or args.delete:
+        return []
+    known = BOOLEAN_FLAGS | VALUE_FLAGS
+    return [token for token in args.args[1::2]
+            if token in known and token.startswith("--")]
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="yamledit",
@@ -394,6 +437,23 @@ def main(argv=None):
 
     if not args.args:
         return fail("no PATH given", args.json)
+
+    misplaced = option_like_paths(args)
+    if misplaced:
+        return fail(
+            "{} looks like an option, not a path. Options must come before "
+            "'--'; everything after it is positional. You almost certainly do "
+            "not need '--' at all - a value starting with '-' is handled "
+            "anywhere on the line (nothing was written)".format(
+                ", ".join(repr(token) for token in misplaced)), args.json)
+
+    swallowed = swallowed_value_flags(args)
+    if swallowed:
+        return fail(
+            "{} was passed as a value, so it never took effect - it would have "
+            "been stored as text and silently ignored. Move it before '--', "
+            "or drop the '--' entirely (nothing was written)".format(
+                ", ".join(repr(token) for token in swallowed)), args.json)
 
     try:
         data = yamlio.load(args.file)

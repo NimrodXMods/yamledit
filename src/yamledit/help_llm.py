@@ -66,6 +66,10 @@ VALUE SYNTAX
                 mapping. =[] ={{a: 1}} =@FILE =scalar
   !delete       remove the node
   other         absolute set; int/float/bool/null if it looks like one, else str
+  Do NOT pass '--'. A value starting with '-' is handled anywhere on the line,
+  and everything after '--' is positional - so an option written after it turns
+  into a PATH VALUE pair instead. That is refused now, but the fix is simply to
+  never use '--'.
 
 RULES THAT CAUSE REFUSAL (all exit 1)
   Path matches >1 node on a write        -> pass --all

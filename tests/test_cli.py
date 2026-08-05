@@ -258,3 +258,62 @@ def test_preprocess_argv_separates_flags_from_positionals():
         "--json", "--", "f.yaml", "hp", "-4"]
     assert preprocess_argv(["--schema", "s.json", "f.yaml", "x", "-1"]) == [
         "--schema", "s.json", "--", "f.yaml", "x", "-1"]
+
+
+# Callers reaching for '--' (which they never need - a dashed value is routed to
+# the positionals wherever it appears) put options after it, where they become
+# ordinary PATH VALUE pairs. Under --create that exited 0, wrote a key named
+# '--schema', and skipped the schema check, all silently.
+
+def test_dashed_value_needs_no_separator(character, run):
+    """The reason '--' is unnecessary in the first place."""
+    assert run(character, "gear", "+rations") == 0
+    assert run(character, "gear", "-rations") == 0
+    assert load(character)["gear"] == []
+
+
+def test_option_as_path_is_refused_even_with_create(character, run, capsys):
+    before = character.read_bytes()
+    assert run(character, "--", "gear", "-rations", "--schema", "s.json",
+               "--create") == 1
+    assert character.read_bytes() == before
+    assert "looks like an option" in capsys.readouterr().err
+
+
+def test_boolean_option_as_path_is_refused(character, run):
+    assert run(character, "--", "xp", "+1", "--json", "1") == 1
+
+
+def test_unknown_double_dash_path_is_refused(character, run):
+    """A typo'd flag is option-like too, and would otherwise create a key."""
+    assert run(character, "--", "xp", "+1", "--shcema", "s.json",
+               "--create") == 1
+
+
+def test_swallowed_value_flag_is_refused(character, run, capsys):
+    """--schema in a VALUE slot keeps the pair count even, so it needs its own
+    guard: it would validate nothing while appearing to have been requested."""
+    before = character.read_bytes()
+    assert run(character, "--", "xp", "+1", "notes", "--schema") == 1
+    assert character.read_bytes() == before
+    assert "never took effect" in capsys.readouterr().err
+
+
+def test_get_refuses_option_like_paths(character, run):
+    assert run(character, "--", "xp", "--json", "--get") == 1
+
+
+def test_known_boolean_flag_as_value_is_refused(character, run):
+    """`xp +1 notes --json` silently stored '--json' as text and produced no
+    JSON. A known long option is never a real value."""
+    before = character.read_bytes()
+    assert run(character, "--", "xp", "+1", "notes", "--json") == 1
+    assert character.read_bytes() == before
+
+
+def test_removing_a_dashed_list_item_still_works(character, run):
+    """`--foo` as a VALUE is the removal of the item '-foo', not an option."""
+    assert run(character, "gear", "+-foo") == 0
+    assert "-foo" in load(character)["gear"]
+    assert run(character, "gear", "--foo") == 0
+    assert "-foo" not in load(character)["gear"]
