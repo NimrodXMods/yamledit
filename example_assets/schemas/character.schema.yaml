@@ -1,0 +1,86 @@
+# EXAMPLE SCHEMA - not canonical. See README.md in this directory.
+#
+# Describes example_assets/yaml_templates/character_template.yaml.
+# Selectively open: the top level accepts new fields, but every fixed shape
+# inside it is closed so that a typo'd path is an error rather than a new key.
+
+$schema: "http://json-schema.org/draft-07/schema#"
+title: "Dungeon World character sheet (example)"
+type: object
+
+# Open at the top level: class-specific extras and campaign-invented fields are
+# added here all the time, and forbidding them would make the tool unusable.
+additionalProperties: true
+
+required: [name, class, level, xp, hp, stats]
+
+properties:
+  name: {type: string}
+  class: {type: string}
+  race: {type: string}
+  gender: {type: string}
+  alignment: {type: string}
+  level: {type: integer, minimum: 1}
+  xp: {type: integer, minimum: 0}
+  look:
+    type: array
+    items: {type: string}
+
+  # Closed: exactly six attributes, no more. `stats.strength` or `stats.str.scroe`
+  # should fail loudly rather than silently becoming a new field.
+  stats:
+    type: object
+    additionalProperties: false
+    required: [str, dex, con, int, wis, cha]
+    properties:
+      str: {$ref: "#/definitions/stat"}
+      dex: {$ref: "#/definitions/stat"}
+      con: {$ref: "#/definitions/stat"}
+      int: {$ref: "#/definitions/stat"}
+      wis: {$ref: "#/definitions/stat"}
+      cha: {$ref: "#/definitions/stat"}
+
+  # Closed. hp.current may legitimately go negative, so there is no minimum -
+  # yamledit's own "at or below 0" warning covers that case instead.
+  hp: {$ref: "#/definitions/pool"}
+  load: {$ref: "#/definitions/pool"}
+
+  moves:
+    type: object
+    additionalProperties: false
+    properties:
+      starting: {type: array, items: {type: string}}
+      advanced: {type: array, items: {type: string}}
+
+  gear: {type: array}
+  bonds: {type: array}
+  spellbook: {type: array}
+  notes: {type: string}
+
+  debilities:
+    type: array
+    items:
+      type: string
+      enum: [weak, shaky, sick, stunned, confused, scarred]
+
+  # Open: a Ranger's companion carries whatever the class demands.
+  animal_companion:
+    type: object
+    additionalProperties: true
+
+definitions:
+  stat:
+    type: object
+    additionalProperties: false
+    required: [score, mod]
+    properties:
+      score: {type: integer}
+      mod: {type: integer}
+
+  pool:
+    type: object
+    additionalProperties: false
+    required: [current, max]
+    properties:
+      current: {type: integer}
+      max: {type: integer}

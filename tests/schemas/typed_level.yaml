@@ -1,0 +1,7 @@
+# Minimal fixture: proves the YAML schema loader works and that a type
+# mismatch is caught.
+$schema: "http://json-schema.org/draft-07/schema#"
+type: object
+additionalProperties: true
+properties:
+  level: {type: integer}

@@ -1,0 +1,2 @@
+yamlpath==3.9.1
+fastjsonschema>=2.21

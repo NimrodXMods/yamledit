@@ -1,0 +1,83 @@
+"""Schema validation, including the selectively-open behaviour it depends on."""
+import pytest
+
+from conftest import EXAMPLE_SCHEMAS, TEST_SCHEMAS
+from yamledit import schema as schema_mod
+
+CLOSED_POOL = TEST_SCHEMAS / "closed_pool.json"
+TYPED_LEVEL = TEST_SCHEMAS / "typed_level.yaml"
+CHARACTER_SCHEMA = EXAMPLE_SCHEMAS / "character.schema.yaml"
+GMSECRET_SCHEMA = EXAMPLE_SCHEMAS / "gmsecret.schema.json"
+
+
+def test_closed_subtree_rejects_a_typo(character, run):
+    """The whole point: hp.currnet must not become a new field."""
+    assert run(character, "hp.currnet", "5", "--create",
+               "--schema", CLOSED_POOL) == 1
+
+
+def test_open_subtree_accepts_a_genuinely_new_key(character, run):
+    assert run(character, "quirks", "brooding", "--create",
+               "--schema", CLOSED_POOL) == 0
+
+
+def test_type_mismatch_is_caught(character, run):
+    assert run(character, "level", "veteran", "--schema", TYPED_LEVEL) == 1
+
+
+def test_yaml_and_json_schemas_both_load():
+    assert schema_mod.compile_schema(str(TYPED_LEVEL))
+    assert schema_mod.compile_schema(str(CLOSED_POOL))
+
+
+def test_unreadable_schema_is_reported():
+    with pytest.raises(schema_mod.SchemaError, match="cannot read"):
+        schema_mod.compile_schema("no_such_schema.json")
+
+
+def test_warn_mode_writes_anyway(character, run, capsys):
+    assert run(character, "level", "veteran",
+               "--schema", TYPED_LEVEL, "--schema-mode", "warn") == 0
+    assert "schema" in capsys.readouterr().err
+    from yamledit import yamlio
+    assert yamlio.load(character)["level"] == "veteran"
+
+
+def test_violations_appear_in_json_payload(character, run, capsys):
+    import json
+    assert run(character, "level", "veteran", "--schema", TYPED_LEVEL,
+               "--schema-mode", "warn", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema_violations"]
+
+
+# End-to-end against the full example schemas.
+
+def test_character_template_validates(character, run):
+    assert run(character, "hp.current", "5", "--schema", CHARACTER_SCHEMA) == 0
+
+
+def test_gmsecret_template_validates(gmsecret, run):
+    assert run(gmsecret, "session_number", "+1",
+               "--schema", GMSECRET_SCHEMA) == 0
+
+
+def test_character_schema_closes_the_stat_shape(character, run):
+    assert run(character, "stats.str.scroe", "12", "--create",
+               "--schema", CHARACTER_SCHEMA) == 1
+
+
+def test_character_schema_stays_open_at_the_top_level(character, run):
+    """Class-specific extras must remain addable."""
+    assert run(character, "totem", "raven", "--create",
+               "--schema", CHARACTER_SCHEMA) == 0
+
+
+def test_gmsecret_schema_closes_the_portent_shape(gmsecret, run):
+    assert run(gmsecret, "fronts[0].dangers[0].portents[0].chekced", "true",
+               "--create", "--schema", GMSECRET_SCHEMA) == 1
+
+
+def test_gmsecret_schema_enforces_front_level_enum(gmsecret, run):
+    assert run(gmsecret, "fronts[0].level", "epic",
+               "--schema", GMSECRET_SCHEMA) == 1

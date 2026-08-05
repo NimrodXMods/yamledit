@@ -1,0 +1,292 @@
+"""Command-line interface: batch edits, queries, and machine-readable output."""
+import argparse
+import json
+import sys
+
+from yamledit import ops, paths, schema as schema_mod, yamlio
+
+USAGE_EPILOG = """\
+PATH accepts the full YAML Path grammar (dot or /slash notation):
+
+    hp.current                     a key
+    fronts[0].dangers[1].checked   list indices, negative indices too
+    stats.*.score                  every immediate child
+    **.name                        deep traversal
+    fronts[name=Ragnar]            search: = ^ $ %% < > <= >= =~ , negate with !
+    npcs[has_child(portents)]      search keywords: has_child max min
+                                   distinct unique parent name
+    session_log[0:3]               slices
+    (gear)+(inventory)             collectors: + - &
+    stats."max hp"                 quoted keys; escape with \\.
+
+VALUE rules:
+
+    +N / -N        against a number, adds or subtracts it (hp.current -4)
+    +ITEM          against a list, appends
+    -ITEM          against a list, removes the first equal element
+    +{k: v}        inline flow YAML, for appending a short mapping
+    +@FILE / +@-   load a whole YAML document from a file or stdin and append
+                   it - use this for anything with multi-line prose
+    anything else  absolute set, parsed as int/float/bool/null if it looks like
+                   one, otherwise a plain string
+
+Several PATH VALUE pairs may be given in one invocation. The batch is atomic:
+if any edit fails, nothing is written.
+
+Examples:
+
+    yamledit sheet.yaml hp.current -4 xp +1
+    yamledit sheet.yaml gear +torch gear -rations
+    yamledit gm.yaml session_log +@recap.yaml
+    yamledit sheet.yaml stats.*.score --get
+    yamledit sheet.yaml hp.current -4 --schema char.schema.json --json
+"""
+
+BOOLEAN_FLAGS = {
+    "-h", "--help", "--get", "--json", "--dry-run", "--create", "--all",
+}
+VALUE_FLAGS = {"--schema", "--schema-mode"}
+
+
+def preprocess_argv(argv):
+    """Force every non-flag token to be treated as a positional argument.
+
+    argparse only accepts a leading-'-' positional when it looks like a negative
+    number, so `-rations` (a list removal) would be rejected as an unknown
+    option. The original tool special-cased a single trailing value; with batch
+    editing a dashed value can appear at any position, so instead we partition
+    the tokens ourselves and insert '--' before the positionals.
+    """
+    flags = []
+    positionals = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            positionals.extend(argv[index + 1:])
+            break
+        if token in BOOLEAN_FLAGS:
+            flags.append(token)
+        elif token in VALUE_FLAGS:
+            flags.append(token)
+            if index + 1 < len(argv):
+                index += 1
+                flags.append(argv[index])
+        elif any(token.startswith(flag + "=") for flag in VALUE_FLAGS):
+            flags.append(token)
+        else:
+            positionals.append(token)
+        index += 1
+    return flags + ["--"] + positionals
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="yamledit",
+        description="Targeted, low-token YAML edits with full YAML Path support.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=USAGE_EPILOG)
+    parser.add_argument("file", help="YAML file to read or edit")
+    parser.add_argument(
+        "args", nargs="*", metavar="PATH VALUE",
+        help="one or more PATH VALUE pairs, or bare PATHs with --get")
+    parser.add_argument("--get", action="store_true",
+                        help="print current values instead of editing")
+    parser.add_argument("--json", action="store_true",
+                        help="emit machine-readable JSON results")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="report what would change, write nothing")
+    parser.add_argument("--create", action="store_true",
+                        help="allow creating paths that do not exist yet")
+    parser.add_argument("--all", action="store_true", dest="edit_all",
+                        help="allow one PATH to edit every node it matches")
+    parser.add_argument("--schema", metavar="FILE",
+                        help="validate the edited document against a JSON Schema")
+    parser.add_argument("--schema-mode", choices=("error", "warn"),
+                        default="error",
+                        help="error (default) aborts the write; warn writes anyway")
+    return parser
+
+
+def fail(message, use_json):
+    if use_json:
+        json.dump({"ok": False, "error": message}, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+    else:
+        print("ERROR: {}".format(message), file=sys.stderr)
+    return 1
+
+
+def run_get(args, processor):
+    """Print the value at each requested path, one result per line."""
+    results = []
+    for path in args.args:
+        if not paths.is_valid(path):
+            return fail("{!r} is not a valid YAML Path".format(path), args.json)
+        try:
+            matches = paths.resolve(processor, path, mustexist=True)
+        except paths.PathError as exc:
+            return fail(str(exc), args.json)
+        if not matches:
+            return fail("{!r} does not exist in {}".format(path, args.file),
+                        args.json)
+        for node in matches:
+            results.append({
+                "path": paths.describe(node, path),
+                "value": schema_mod.to_plain(paths.value_of(node)),
+            })
+
+    if args.json:
+        json.dump({"ok": True, "file": args.file, "results": results},
+                  sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+    else:
+        # A single match prints the bare value, so `--get` stays trivially
+        # consumable. Several matches would otherwise be an unlabelled column of
+        # numbers, so those get their resolved path.
+        label = len(results) > 1
+        for result in results:
+            if label:
+                print("{}: {}".format(result["path"], result["value"]))
+            else:
+                print(result["value"])
+    return 0
+
+
+def plan_edits(args, processor):
+    """Resolve every PATH VALUE pair into pending edits. Mutates nothing.
+
+    Returns (planned, creations). A creation has no existing node to read, so it
+    is recorded separately and applied through yamlpath's set_value().
+    """
+    planned = []
+    creations = []
+    pairs = list(zip(args.args[0::2], args.args[1::2]))
+
+    for path, raw_value in pairs:
+        if not paths.is_valid(path):
+            raise paths.PathError("{!r} is not a valid YAML Path".format(path))
+
+        try:
+            matches = paths.resolve_for_write(
+                processor, path, allow_multi=args.edit_all)
+        except paths.PathError:
+            if not args.create:
+                raise
+            # Creation is an absolute set only: there is no current value for a
+            # delta to add to, and no list for +ITEM/-ITEM to act on.
+            if ops.is_delta(raw_value) or raw_value[:1] in "+-":
+                raise paths.PathError(
+                    "{!r} does not exist; --create can only set an absolute "
+                    "value, not apply {!r}".format(path, raw_value))
+            value = ops.parse_value(raw_value)
+            creations.append((path, value))
+            continue
+
+        for node in matches:
+            label = paths.describe(node, path)
+            planned.append((node, ops.plan(node.node, raw_value, label)))
+
+    return planned, creations
+
+
+def report(results, args):
+    """Emit results in either human or JSON form."""
+    if args.json:
+        payload = {
+            "ok": True,
+            "file": args.file,
+            "dry_run": args.dry_run,
+            "edits": results["edits"],
+        }
+        if results["schema_violations"]:
+            payload["schema_violations"] = results["schema_violations"]
+        json.dump(payload, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+        return
+
+    prefix = "[dry-run] " if args.dry_run else ""
+    for edit in results["edits"]:
+        print("{}{}: {}  {} -> {}".format(
+            prefix, args.file, edit["path"], edit["old"], edit["new"]))
+        if edit["warning"]:
+            print("WARNING: {}".format(edit["warning"]))
+    for violation in results["schema_violations"]:
+        print("WARNING: schema: {}".format(violation), file=sys.stderr)
+
+
+def run_edit(args, data, processor):
+    if len(args.args) % 2 != 0:
+        return fail(
+            "expected PATH VALUE pairs, got {} argument(s) after the filename "
+            "(use --get to just read)".format(len(args.args)), args.json)
+
+    try:
+        planned, creations = plan_edits(args, processor)
+    except (paths.PathError, ops.OpError) as exc:
+        return fail(str(exc), args.json)
+
+    # Nothing above touched the document. Everything below does, but only in
+    # memory - the file is not written until every step has succeeded.
+    edits = []
+    try:
+        for node, edit in planned:
+            edit.commit(node)
+            edits.append({
+                "path": edit.path,
+                "old": schema_mod.to_plain(edit.old),
+                "new": schema_mod.to_plain(edit.new),
+                "warning": edit.warning,
+            })
+        for path, value in creations:
+            processor.set_value(path, value)
+            edits.append({
+                "path": path, "old": None, "new": value, "warning": None,
+            })
+    except Exception as exc:  # noqa: BLE001 - any failure must abort the batch
+        return fail("{} (nothing was written)".format(exc), args.json)
+
+    violations = []
+    if args.schema:
+        try:
+            validator = schema_mod.compile_schema(args.schema)
+        except schema_mod.SchemaError as exc:
+            return fail(str(exc), args.json)
+        violations = schema_mod.validate(validator, data)
+        if violations and args.schema_mode == "error":
+            return fail(
+                "schema validation failed: {} (nothing was written)".format(
+                    "; ".join(violations)), args.json)
+
+    if not args.dry_run:
+        try:
+            yamlio.save(args.file, data)
+        except OSError as exc:
+            return fail("could not write {}: {}".format(args.file, exc),
+                        args.json)
+
+    report({"edits": edits, "schema_violations": violations}, args)
+    return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    args = build_parser().parse_args(preprocess_argv(argv))
+
+    if not args.args:
+        return fail("no PATH given", args.json)
+
+    try:
+        data = yamlio.load(args.file)
+    except OSError as exc:
+        return fail("could not read {}: {}".format(args.file, exc), args.json)
+
+    processor = paths.build_processor(data)
+
+    if args.get:
+        return run_get(args, processor)
+    return run_edit(args, data, processor)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
