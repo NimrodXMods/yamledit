@@ -36,8 +36,23 @@ def test_zero_crossing_warns():
 
 
 def test_whole_list_overwrite_is_refused():
-    with pytest.raises(ops.OpError, match="whole-list overwrite"):
+    """A bare value against a list must not silently replace the list."""
+    with pytest.raises(ops.OpError, match="replace the whole list"):
         ops.plan(["rope"], "torch", "gear")
+
+
+def test_clobber_prefix_replaces_a_list():
+    assert ops.plan(["rope"], "=[]", "gear").new == []
+    assert ops.plan(["rope"], "=[a, b]", "gear").new == ["a", "b"]
+
+
+def test_clobber_prefix_replaces_a_mapping():
+    assert ops.plan({"a": 1}, "={b: 2}", "m").new == {"b": 2}
+
+
+def test_bare_structured_value_against_a_mapping_is_refused():
+    with pytest.raises(ops.OpError, match="stored as a string"):
+        ops.plan({"a": 1}, "{b: 2}", "m")
 
 
 def test_list_append_and_remove():

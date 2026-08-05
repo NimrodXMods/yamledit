@@ -1,0 +1,42 @@
+# Template character sheet. Copy to <name>_<class>.yaml (lowercase, e.g. ragnar_warrior.yaml)
+# and fill in. Keep this schema stable across characters so yamledit.py paths
+# (hp.current, stats.str.score, etc.) work the same way for every PC.
+# Note: this schema is NOT strictly limited to these fields! Other fields can be added as needed.
+
+name: ""
+class: ""
+race: ""
+gender: ""
+level: 1
+xp: 0
+alignment: ""
+look: []                  # e.g. [Hard Eyes, Wild Hair, Scarred Skin, Built Body]
+
+stats:
+  str: {score: 0, mod: 0}
+  dex: {score: 0, mod: 0}
+  con: {score: 0, mod: 0}
+  int: {score: 0, mod: 0}
+  wis: {score: 0, mod: 0}
+  cha: {score: 0, mod: 0}
+
+hp: 20
+load: {current: 0, max: 0}
+
+moves:
+  starting: []
+  advanced: []
+
+# Class-specific extras - keep whichever apply, delete the rest:
+signature_weapon: ""       # Fighter
+domain: ""                 # Cleric
+deity: ""                  # Cleric/Paladin
+land: ""                   # Druid
+tell: ""                   # Druid
+animal_companion: {}       # Ranger: {name, species, ferocity, cunning, armor, instinct, strengths: [], trainings: [], weaknesses: []}
+spellbook: []               # Wizard/Cleric - list of {name, level, prepared: true/false}
+
+gear: []
+bonds: []
+debilities: []              # any of: weak, shaky, sick, stunned, confused, scarred
+notes: ""

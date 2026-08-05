@@ -133,6 +133,92 @@ def test_dashed_list_item_is_not_read_as_a_flag(character, run):
     assert load(character)["gear"] == []
 
 
+def test_clobber_replaces_a_whole_list(character, run):
+    run(character, "gear", "+torch")
+    assert run(character, "gear", "=[]") == 0
+    assert load(character)["gear"] == []
+
+
+def test_clobber_replaces_a_mapping(character, run):
+    assert run(character, "hp", "={current: 3, max: 9}") == 0
+    assert load(character)["hp"] == {"current": 3, "max": 9}
+
+
+def test_bare_structured_value_against_a_mapping_is_refused(character, run):
+    """It would be stored as a string that merely looks like a mapping."""
+    assert run(character, "hp", "{current: 3, max: 9}") == 1
+    assert load(character)["hp"]["current"] == 0
+
+
+def test_clobber_from_a_file(character, run, tmp_path):
+    fragment = tmp_path / "loadout.yaml"
+    fragment.write_text("- sword\n- shield\n", encoding="utf-8")
+    assert run(character, "gear", "=@{}".format(fragment)) == 0
+    assert load(character)["gear"] == ["sword", "shield"]
+
+
+def test_clobber_a_scalar_still_works(character, run):
+    assert run(character, "notes", "=plain text") == 0
+    assert load(character)["notes"] == "plain text"
+
+
+def test_delete_flag_removes_keys(character, run, capsys):
+    assert run(character, "notes", "alignment", "--delete") == 0
+    data = load(character)
+    assert "notes" not in data
+    assert "alignment" not in data
+    assert "(deleted)" in capsys.readouterr().out
+
+
+def test_delete_sentinel_mixes_with_edits(character, run):
+    assert run(character, "notes", "!delete", "xp", "+2") == 0
+    data = load(character)
+    assert "notes" not in data
+    assert data["xp"] == 2
+
+
+def test_delete_a_list_element(character, run):
+    run(character, "gear", "+a", "gear", "+b", "gear", "+c")
+    assert run(character, "gear[1]", "--delete") == 0
+    assert load(character)["gear"] == ["a", "c"]
+
+
+def test_delete_needs_all_for_multiple_matches(character, run):
+    assert run(character, "stats.*.score", "--delete") == 1
+    assert run(character, "stats.*.score", "--delete", "--all") == 0
+    assert "score" not in load(character)["stats"]["str"]
+
+
+def test_delete_of_missing_path_is_refused(character, run):
+    assert run(character, "nope", "--delete") == 1
+
+
+def test_delete_is_atomic(character, run):
+    before = character.read_bytes()
+    assert run(character, "notes", "nope", "--delete") == 1
+    assert character.read_bytes() == before
+
+
+def test_delete_dry_run_writes_nothing(character, run):
+    before = character.read_bytes()
+    assert run(character, "notes", "--delete", "--dry-run") == 0
+    assert character.read_bytes() == before
+
+
+def test_delete_preserves_surrounding_comments(character, run):
+    assert run(character, "notes", "--delete") == 0
+    assert "# Template character sheet." in character.read_text(encoding="utf-8")
+
+
+def test_literal_delete_string_can_be_written(character, run):
+    assert run(character, "notes", "=!delete") == 0
+    assert load(character)["notes"] == "!delete"
+
+
+def test_get_and_delete_are_mutually_exclusive(character, run):
+    assert run(character, "notes", "--get", "--delete") == 1
+
+
 def test_preprocess_argv_separates_flags_from_positionals():
     assert preprocess_argv(["f.yaml", "gear", "-rations"]) == [
         "--", "f.yaml", "gear", "-rations"]

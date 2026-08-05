@@ -13,6 +13,14 @@ import sys
 from ruamel.yaml import YAML
 
 
+#: Prefix that makes an assignment explicit enough to overwrite a collection.
+CLOBBER_PREFIX = "="
+
+#: Value that means "remove this node entirely". To write the literal string,
+#: clobber it instead: `=!delete`.
+DELETE_SENTINEL = "!delete"
+
+
 class OpError(Exception):
     """An edit was rejected: wrong type, missing item, or a refused clobber."""
 
@@ -108,14 +116,31 @@ def plan(old_value, raw_value, path_label):
 
     Dispatch order is significant and intentionally refuses ambiguity:
 
+    0. Value starts with '=' -> clobber. The one way to overwrite a list or a
+       mapping wholesale, and the only way to assign a structured value. Being
+       explicit is the point: every other form refuses to replace a collection.
     1. Target is a list -> only +ITEM / -ITEM. A bare value against a list is
        refused rather than silently replacing the whole list with a scalar.
     2. Value looks like a signed number -> arithmetic against the current value.
        This is the common case (`hp.current -4`).
     3. Otherwise -> absolute set.
     """
+    if raw_value.startswith(CLOBBER_PREFIX):
+        new_value = parse_item(raw_value[len(CLOBBER_PREFIX):])
+        return Edit(path_label, old_value, new_value,
+                    _zero_warning(new_value, path_label))
+
     if isinstance(old_value, list):
         return _plan_list_op(old_value, raw_value, path_label)
+
+    # A structured literal reaching the absolute-set branch would be stored as
+    # a quoted string, silently replacing a mapping with text that merely looks
+    # like it. Refuse, and point at the form that actually means it.
+    if isinstance(old_value, dict) and raw_value[:1] in "{[":
+        raise OpError(
+            "{!r} is a mapping; a bare {!r} would be stored as a string. Use "
+            "={} to replace it, or edit a key inside it".format(
+                path_label, raw_value[0], raw_value))
 
     if is_delta(raw_value):
         if not _is_number(old_value):
@@ -143,8 +168,8 @@ def _zero_warning(value, path_label):
 def _plan_list_op(old_value, raw_value, path_label):
     if not raw_value or raw_value[0] not in "+-":
         raise OpError(
-            "{!r} is a list; use +ITEM to append or -ITEM to remove an item "
-            "(whole-list overwrite isn't supported)".format(path_label))
+            "{!r} is a list; use +ITEM to append, -ITEM to remove an item, or "
+            "={} to replace the whole list".format(path_label, raw_value))
 
     op, item_raw = raw_value[0], raw_value[1:]
     if not item_raw:

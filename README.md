@@ -163,13 +163,56 @@ notation are equivalent.
 | `-ITEM` | remove the first matching element from a list |
 | `+{k: v}` | append a short mapping (inline flow YAML, single line only) |
 | `+@FILE` / `+@-` | append a whole YAML document from a file or stdin — **use this for anything with multi-line prose** |
+| `=VALUE` | **clobber** — replace the node outright, including a whole list or mapping |
+| `!delete` | remove the node entirely |
 | anything else | absolute set; parsed as int/float/bool/null if it looks like one, else a string |
+
+### Clobbering and deleting
+
+Replacing a whole collection and removing a key are both "I really mean it" operations, so
+each has explicit syntax. Nothing else can overwrite a list or a mapping.
+
+```bash
+yamledit sheet.yaml gear '=[]'                        # empty the list
+yamledit sheet.yaml gear '=[sword, shield]'           # replace it outright
+yamledit sheet.yaml gear '=@loadout.yaml'             # replace it from a file
+yamledit sheet.yaml hp '={current: 3, max: 9}'        # replace a mapping
+```
+
+Without the `=`, a structured value is refused rather than stored as a string that merely
+looks like a mapping:
+
+```bash
+yamledit sheet.yaml hp '{current: 3, max: 9}'
+# ERROR: 'hp' is a mapping; a bare '{' would be stored as a string.
+#        Use ={current: 3, max: 9} to replace it, or edit a key inside it
+```
+
+Deletion comes in two forms. `--delete` takes bare paths, like `--get`:
+
+```bash
+yamledit sheet.yaml notes tmp 'npcs[3]' --delete
+# sheet.yaml: notes  hi -> (deleted)
+# sheet.yaml: tmp  junk -> (deleted)
+# sheet.yaml: npcs[3]  {'name': 'Sera'} -> (deleted)
+```
+
+…and the `!delete` value lets deletions interleave with edits in a single batch:
+
+```bash
+yamledit sheet.yaml notes '!delete' xp +1 hp.current -4
+```
+
+Deleting through a multi-match path still needs `--all`, and deletes are atomic and
+`--dry-run`-able like any other edit. To store the literal string `!delete`, clobber it:
+`notes '=!delete'`.
 
 ## Options
 
 | Flag | Effect |
 |---|---|
 | `--get` | print values instead of editing |
+| `--delete` | delete every node matched by the given bare paths |
 | `--json` | structured output (`ok`, `edits`/`results`, `schema_violations`) |
 | `--dry-run` | report what would change, write nothing |
 | `--create` | allow creating paths that don't exist yet (absolute sets only) |

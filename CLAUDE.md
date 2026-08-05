@@ -66,9 +66,14 @@ Five modules under `src/yamledit/`, each with one job:
 
 ### Ordering rules that matter
 
-- The value dispatch in `ops.plan()` is order-sensitive: list target → `+ITEM`/`-ITEM` only (a bare
-  value against a list is refused, never a whole-list overwrite); else signed-number → delta
-  arithmetic; else absolute set.
+- The value dispatch in `ops.plan()` is order-sensitive: `=VALUE` → clobber (checked first, so it
+  can bypass the collection guards); else list target → `+ITEM`/`-ITEM` only; else signed-number →
+  delta arithmetic; else absolute set. A bare `{...}`/`[...]` against a mapping is refused, because
+  the absolute-set branch would store it as a string that merely looks like a mapping — that was a
+  real bug, not a hypothetical.
+- Deletion has two entry points that must stay in sync: the `--delete` flag (bare paths, via
+  `run_delete`) and the `!delete` sentinel value inside a normal batch. Both funnel through
+  `cli.delete_matches()`, so guards and reporting are shared.
 - In `cli.run_edit()`, planning happens before any mutation, mutation happens only in memory, and
   the file is written last. Schema validation sits between mutation and write. Any failure at any
   stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the file

@@ -27,6 +27,11 @@ VALUE rules:
     +{k: v}        inline flow YAML, for appending a short mapping
     +@FILE / +@-   load a whole YAML document from a file or stdin and append
                    it - use this for anything with multi-line prose
+    =VALUE         clobber: replace the node outright, including a whole list
+                   or mapping. =[] , ={a: 1} , =@FILE all work. This is the
+                   only form allowed to overwrite a collection.
+    !delete        remove the node entirely (to write the literal string,
+                   clobber it: =!delete)
     anything else  absolute set, parsed as int/float/bool/null if it looks like
                    one, otherwise a plain string
 
@@ -44,6 +49,7 @@ Examples:
 
 BOOLEAN_FLAGS = {
     "-h", "--help", "--get", "--json", "--dry-run", "--create", "--all",
+    "--delete",
 }
 VALUE_FLAGS = {"--schema", "--schema-mode"}
 
@@ -92,6 +98,8 @@ def build_parser():
         help="one or more PATH VALUE pairs, or bare PATHs with --get")
     parser.add_argument("--get", action="store_true",
                         help="print current values instead of editing")
+    parser.add_argument("--delete", action="store_true",
+                        help="delete every node matched by the given bare PATHs")
     parser.add_argument("--json", action="store_true",
                         help="emit machine-readable JSON results")
     parser.add_argument("--dry-run", action="store_true",
@@ -191,6 +199,10 @@ def apply_edits(args, processor):
                 "path": path, "old": None, "new": value, "warning": None})
             continue
 
+        if raw_value == ops.DELETE_SENTINEL:
+            records.extend(delete_matches(processor, matches, path))
+            continue
+
         for node in matches:
             edit = ops.plan(node.node, raw_value, paths.describe(node, path))
             edit.commit(node)
@@ -202,6 +214,36 @@ def apply_edits(args, processor):
             })
 
     return records
+
+
+def delete_matches(processor, matches, path):
+    """Remove already-resolved nodes, recording what was there first."""
+    records = [{
+        "path": paths.describe(node, path),
+        "old": schema_mod.to_plain(paths.value_of(node)),
+        "new": None,
+        "deleted": True,
+        "warning": None,
+    } for node in matches]
+    processor.delete_gathered_nodes(matches)
+    return records
+
+
+def run_delete(args, data, processor):
+    """--delete: remove every node matched by the given bare paths."""
+    records = []
+    try:
+        for path in args.args:
+            if not paths.is_valid(path):
+                raise paths.PathError(
+                    "{!r} is not a valid YAML Path".format(path))
+            matches = paths.resolve_for_write(
+                processor, path, allow_multi=args.edit_all)
+            records.extend(delete_matches(processor, matches, path))
+    except (paths.PathError, ops.OpError) as exc:
+        return fail("{} (nothing was written)".format(exc), args.json)
+
+    return finalize(args, data, records)
 
 
 def report(results, args):
@@ -221,8 +263,9 @@ def report(results, args):
 
     prefix = "[dry-run] " if args.dry_run else ""
     for edit in results["edits"]:
+        shown = "(deleted)" if edit.get("deleted") else edit["new"]
         print("{}{}: {}  {} -> {}".format(
-            prefix, args.file, edit["path"], edit["old"], edit["new"]))
+            prefix, args.file, edit["path"], edit["old"], shown))
         if edit["warning"]:
             print("WARNING: {}".format(edit["warning"]))
     for violation in results["schema_violations"]:
@@ -245,6 +288,11 @@ def run_edit(args, data, processor):
     except Exception as exc:  # noqa: BLE001 - any failure must abort the batch
         return fail("{} (nothing was written)".format(exc), args.json)
 
+    return finalize(args, data, edits)
+
+
+def finalize(args, data, edits):
+    """Validate the edited document, then write it. Shared by edit and delete."""
     violations = []
     if args.schema:
         try:
@@ -282,8 +330,12 @@ def main(argv=None):
 
     processor = paths.build_processor(data)
 
+    if args.get and args.delete:
+        return fail("--get and --delete are mutually exclusive", args.json)
     if args.get:
         return run_get(args, processor)
+    if args.delete:
+        return run_delete(args, data, processor)
     return run_edit(args, data, processor)
 
 
