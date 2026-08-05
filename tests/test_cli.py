@@ -23,6 +23,21 @@ def test_batch_applies_every_pair(character, run):
     assert data["xp"] == 1
 
 
+def test_repeated_deltas_on_one_path_accumulate(character, run):
+    """Each edit must see the previous one's result, not the starting value."""
+    assert run(character, "xp", "+1", "xp", "+1", "xp", "+1") == 0
+    assert load(character)["xp"] == 3
+
+
+def test_later_edit_sees_earlier_list_change(character, run, capsys):
+    assert run(character, "gear", "+torch", "gear", "+rope",
+               "gear", "-torch") == 0
+    assert load(character)["gear"] == ["rope"]
+    # The reported before/after values chain rather than all showing the
+    # document's original state.
+    assert "['torch', 'rope'] -> ['rope']" in capsys.readouterr().out
+
+
 def test_batch_is_atomic(character, run):
     """A failure part-way through must leave the file byte-identical."""
     before = character.read_bytes()

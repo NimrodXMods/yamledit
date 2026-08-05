@@ -1,0 +1,257 @@
+# yamledit
+
+Targeted, low-token edits to YAML files from the command line, with the full YAML Path
+query grammar and writes that don't destroy your file.
+
+It is built to be driven by an LLM agent. That shapes two things:
+
+- **Output is terse and parseable.** One line per edit, or `--json` for a structured payload.
+- **Guards are aggressive.** The expensive failure is not a few extra tokens, it's a silently
+  wrong write to a state file that nobody notices for three sessions. Ambiguous edits are
+  refused rather than guessed at.
+
+It ships as a **single self-contained file** carrying every dependency, so it runs anywhere
+there is a Python interpreter — no `pip install`, no virtualenv, no per-session setup.
+
+---
+
+## Quick start
+
+```bash
+python yamledit.pyz sheet.yaml hp.current -4
+# sheet.yaml: hp.current  20 -> 16
+
+python yamledit.pyz sheet.yaml hp.current --get
+# 16
+```
+
+## Running it
+
+```bash
+# Built artifacts - no dependencies required
+python dist/yamledit.pyz FILE PATH VALUE
+python dist/yamledit.py  FILE PATH VALUE
+
+# From source - needs the dependencies and PYTHONPATH
+PYTHONPATH=src python -m yamledit FILE PATH VALUE
+```
+
+Two artifacts are produced, both from the same staged tree and behaviourally identical:
+
+| Artifact | Size | Notes |
+|---|---|---|
+| `dist/yamledit.pyz` | ~486 KB | A stdlib zipapp. Prefer this one. |
+| `dist/yamledit.py`  | ~667 KB | Self-extracting single `.py`. Imports its deps from an embedded archive **in memory** — nothing is unpacked to disk, so it works on a read-only filesystem. |
+
+Both bundle their dependencies as pure Python source, so they run on any Python 3.9+
+regardless of platform or interpreter build.
+
+---
+
+## Batching — read this part
+
+Batching is the main reason this tool exists in its current form. Every separate invocation
+costs a process spawn *and* a tool-call round trip, and the alternative — reading the whole
+file to find one number — costs far more tokens than the edit itself. Both queries and
+updates take as many arguments as you want in a single call.
+
+### Batch queries
+
+Pass several paths with `--get`. Each result is labelled, so you can pull a whole dashboard
+of state in one call without ever reading the file:
+
+```bash
+yamledit sheet.yaml hp.current hp.max xp level --get
+# hp.current: 18
+# hp.max: 20
+# xp: 3
+# level: 2
+```
+
+Queries can be wildcards or searches, and they compose in the same call:
+
+```bash
+yamledit sheet.yaml 'stats.*.score' 'gear' 'debilities' --get
+```
+
+With `--json` you get one flat `results` array with every match resolved to its concrete
+path — including the individual expansions of a wildcard:
+
+```bash
+yamledit sheet.yaml hp.current 'stats.*.score' --get --json
+```
+```json
+{
+  "ok": true,
+  "file": "sheet.yaml",
+  "results": [
+    {"path": "hp.current", "value": 18},
+    {"path": "stats.str.score", "value": 0},
+    {"path": "stats.dex.score", "value": 0}
+  ]
+}
+```
+
+### Batch updates
+
+Pass repeated `PATH VALUE` pairs. A whole combat round, or an entire end-of-session
+bookkeeping pass, becomes one call:
+
+```bash
+yamledit sheet.yaml hp.current -4 xp +1 gear +torch gear -rations debilities +shaky
+# sheet.yaml: hp.current  20 -> 16
+# sheet.yaml: xp  2 -> 3
+# sheet.yaml: gear  ['rope', 'rations'] -> ['rope', 'rations', 'torch']
+# sheet.yaml: gear  ['rope', 'rations', 'torch'] -> ['rope', 'torch']
+# sheet.yaml: debilities  [] -> ['shaky']
+```
+
+Different verbs mix freely in one batch — deltas, absolute sets, list appends and removals:
+
+```bash
+yamledit gm.yaml \
+    session_number +1 \
+    'fronts[0].dangers[0].portents[1].checked' true \
+    pause_state.location "The Drowned Chapel" \
+    session_log +@recap.yaml
+```
+
+**Edits apply in order, and each sees the last one's result.** `xp +1 xp +1` leaves `xp` two
+higher, and the reported before/after values chain accordingly — as in the `gear` lines above,
+where the removal operates on the list the append just produced.
+
+**The batch is atomic.** Everything happens to an in-memory copy, and the file is written once
+at the very end. If any edit fails — bad path, type mismatch, schema violation — nothing is
+written and the file is left byte-identical. There is no half-applied state to clean up.
+
+```bash
+yamledit sheet.yaml xp +100 hp.currnet 5
+# ERROR: 'hp.currnet' does not exist (use --create to add it)
+# ...and xp was NOT incremented.
+```
+
+Use `--dry-run` to see exactly what a batch would do without touching anything.
+
+---
+
+## Path syntax
+
+Paths use the [YAML Path](https://github.com/wwkimball/yamlpath) grammar. Dot and slash
+notation are equivalent.
+
+| Syntax | Example | Meaning |
+|---|---|---|
+| key | `hp.current` | a mapping key |
+| `[N]` | `fronts[0].dangers[1]` | list index; negatives count from the end |
+| `*` | `stats.*.score` | every immediate child |
+| `**` | `**.name` | deep traversal at any depth |
+| `[key=value]` | `fronts[name=Ragnar]` | search; also `^` `$` `%` `<` `>` `<=` `>=` `=~` |
+| `[!...]` | `fronts[!level=campaign]` | negated search |
+| keywords | `npcs[has_child(portents)]` | `has_child` `max` `min` `distinct` `unique` `parent` `name` |
+| slices | `session_log[0:3]` | ranges |
+| collectors | `(gear)+(inventory)` | combine result sets with `+` `-` `&` |
+| quoting | `stats."max hp"` | keys with spaces |
+| escaping | `key\.with\.dots` | literal dots in a key |
+| slash form | `/hp/current` | same as `hp.current` |
+
+## Value syntax
+
+| Form | Effect |
+|---|---|
+| `+N` / `-N` | numeric delta against the current value — `hp.current -4` |
+| `+ITEM` | append to a list |
+| `-ITEM` | remove the first matching element from a list |
+| `+{k: v}` | append a short mapping (inline flow YAML, single line only) |
+| `+@FILE` / `+@-` | append a whole YAML document from a file or stdin — **use this for anything with multi-line prose** |
+| anything else | absolute set; parsed as int/float/bool/null if it looks like one, else a string |
+
+## Options
+
+| Flag | Effect |
+|---|---|
+| `--get` | print values instead of editing |
+| `--json` | structured output (`ok`, `edits`/`results`, `schema_violations`) |
+| `--dry-run` | report what would change, write nothing |
+| `--create` | allow creating paths that don't exist yet (absolute sets only) |
+| `--all` | allow one path to edit *every* node it matches |
+| `--schema FILE` | validate the edited document before writing |
+| `--schema-mode` | `error` (default, aborts the write) or `warn` (writes anyway) |
+
+### Why `--create` and `--all` are opt-in
+
+Both defaults exist to catch typos. Without `--create`, `hp.currnet 5` is an error instead of
+a brand-new field nobody notices. Without `--all`, `stats.*.score 12` is refused rather than
+quietly rewriting six values at once:
+
+```bash
+yamledit sheet.yaml 'stats.*.score' 12
+# ERROR: 'stats.*.score' matches 6 nodes; pass --all to edit them all, or narrow the path
+```
+
+Any numeric result at or below zero prints a `WARNING` line, so a character hitting 0 HP can't
+pass unnoticed.
+
+---
+
+## Schema validation
+
+`--schema` validates the document *after* the edits and *before* the write, so a violation
+aborts the whole batch and leaves the file untouched.
+
+```bash
+yamledit sheet.yaml hp.currnet 5 --create --schema character.schema.yaml
+# ERROR: schema validation failed: data.hp must not contain {'currnet'} properties
+#        (nothing was written)
+```
+
+JSON and YAML schema files are both accepted.
+
+**Schemas should be selectively open.** A schema that's open everywhere can't catch a typo —
+under `additionalProperties: true`, `hp.currnet` is simply a valid new field. A schema that's
+closed everywhere blocks the legitimate growth these documents need. So close the shapes that
+are genuinely fixed (`hp`, `stats.str`) and leave the extensible parts open. See
+[`example_assets/schemas/README.md`](example_assets/schemas/README.md) for a worked example.
+
+yamledit never embeds a schema — it only ever accepts one. The schemas in this repository are
+test fixtures and examples, **not canonical**.
+
+---
+
+## Gotchas
+
+- **Git Bash mangles slash-notation paths.** MSYS path conversion silently turns `/hp/current`
+  into `C:/Program Files/Git/hp/current`. Either `export MSYS2_ARG_CONV_EXCL='*'` or use
+  PowerShell. Dot notation is unaffected.
+- **`dist/` is a snapshot.** Re-run `python build.py` after changing anything in `src/`.
+- **Running from source needs `PYTHONPATH=src`.** The bundles don't.
+- **Quote paths containing `*`, `[`, `(` or `!`** so your shell doesn't expand them.
+
+## Development
+
+```bash
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt pytest
+
+.venv/Scripts/python.exe -m pytest tests/       # full suite
+.venv/Scripts/python.exe build.py               # build both artifacts
+```
+
+`tests/test_bundle.py` skips itself when `dist/` is empty, so tests pass on a fresh clone;
+run `build.py` first to exercise the built artifacts too.
+
+Repository layout:
+
+```
+src/yamledit/        paths, ops, yamlio, schema, cli
+build.py             produces dist/yamledit.pyz and dist/yamledit.py
+tests/               suite, plus small fixture schemas in tests/schemas/
+example_assets/      example templates and example (non-canonical) schemas
+```
+
+See [CLAUDE.md](CLAUDE.md) for architecture notes and the design constraints behind them.
+
+## Dependencies
+
+`yamlpath`, `ruamel.yaml`, `fastjsonschema` (plus `python-dateutil` and `six`, via yamlpath) —
+all pure Python, all bundled. The build fails if a compiled binary or `.pyc` ever reaches the
+staged tree, because that portability is the whole point.

@@ -153,14 +153,20 @@ def run_get(args, processor):
     return 0
 
 
-def plan_edits(args, processor):
-    """Resolve every PATH VALUE pair into pending edits. Mutates nothing.
+def apply_edits(args, processor):
+    """Apply every PATH VALUE pair in order, in memory. Returns edit records.
 
-    Returns (planned, creations). A creation has no existing node to read, so it
-    is recorded separately and applied through yamlpath's set_value().
+    Each pair is planned and committed before the next is planned, so an edit
+    always sees the results of the ones before it. Planning the whole batch up
+    front instead would make `xp +1 xp +1` produce 3 rather than 4, because both
+    deltas would be computed against the same starting value.
+
+    Committing as we go does not weaken the batch's atomicity: every change here
+    is to the in-memory document only, and the caller does not write the file
+    until the entire batch - and schema validation - has succeeded. A failure
+    part-way through simply means the mutated document is discarded unwritten.
     """
-    planned = []
-    creations = []
+    records = []
     pairs = list(zip(args.args[0::2], args.args[1::2]))
 
     for path, raw_value in pairs:
@@ -180,14 +186,22 @@ def plan_edits(args, processor):
                     "{!r} does not exist; --create can only set an absolute "
                     "value, not apply {!r}".format(path, raw_value))
             value = ops.parse_value(raw_value)
-            creations.append((path, value))
+            processor.set_value(path, value)
+            records.append({
+                "path": path, "old": None, "new": value, "warning": None})
             continue
 
         for node in matches:
-            label = paths.describe(node, path)
-            planned.append((node, ops.plan(node.node, raw_value, label)))
+            edit = ops.plan(node.node, raw_value, paths.describe(node, path))
+            edit.commit(node)
+            records.append({
+                "path": edit.path,
+                "old": schema_mod.to_plain(edit.old),
+                "new": schema_mod.to_plain(edit.new),
+                "warning": edit.warning,
+            })
 
-    return planned, creations
+    return records
 
 
 def report(results, args):
@@ -221,28 +235,13 @@ def run_edit(args, data, processor):
             "expected PATH VALUE pairs, got {} argument(s) after the filename "
             "(use --get to just read)".format(len(args.args)), args.json)
 
+    # Everything below mutates the in-memory document only. The file is not
+    # written until the whole batch, and any schema check, has succeeded - so
+    # any failure here leaves the file exactly as it was.
     try:
-        planned, creations = plan_edits(args, processor)
+        edits = apply_edits(args, processor)
     except (paths.PathError, ops.OpError) as exc:
-        return fail(str(exc), args.json)
-
-    # Nothing above touched the document. Everything below does, but only in
-    # memory - the file is not written until every step has succeeded.
-    edits = []
-    try:
-        for node, edit in planned:
-            edit.commit(node)
-            edits.append({
-                "path": edit.path,
-                "old": schema_mod.to_plain(edit.old),
-                "new": schema_mod.to_plain(edit.new),
-                "warning": edit.warning,
-            })
-        for path, value in creations:
-            processor.set_value(path, value)
-            edits.append({
-                "path": path, "old": None, "new": value, "warning": None,
-            })
+        return fail("{} (nothing was written)".format(exc), args.json)
     except Exception as exc:  # noqa: BLE001 - any failure must abort the batch
         return fail("{} (nothing was written)".format(exc), args.json)
 
