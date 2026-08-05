@@ -133,6 +133,8 @@ EXAMPLES
   yamledit g.yaml 'fronts[name="The Hollow Cabal"].dangers[0].checked' true
   yamledit g.yaml session_log +@recap.yaml         prose entry from a file
   yamledit c.yaml gear '=[]'                       empty a list
+  yamledit g.yaml open_threads '--Some thread'     remove the item '-Some thread'
+  yamledit g.yaml active_combat '=[{{monster: Ghoul, hp: 9}}]' --create
   yamledit c.yaml notes '!delete' xp +1            delete and edit together
   yamledit c.yaml tmp scratch --delete             delete several keys
 """
