@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from yamledit import ops, paths, schema as schema_mod, yamlio
+from yamledit import help_llm, ops, paths, schema as schema_mod, yamlio
 
 USAGE_EPILOG = """\
 PATH accepts the full YAML Path grammar (dot or /slash notation):
@@ -48,8 +48,8 @@ Examples:
 """
 
 BOOLEAN_FLAGS = {
-    "-h", "--help", "--get", "--json", "--dry-run", "--create", "--all",
-    "--delete",
+    "-h", "--help", "--help-llm", "--get", "--json", "--dry-run", "--create",
+    "--all", "--delete",
 }
 VALUE_FLAGS = {"--schema", "--schema-mode"}
 
@@ -96,6 +96,9 @@ def build_parser():
     parser.add_argument(
         "args", nargs="*", metavar="PATH VALUE",
         help="one or more PATH VALUE pairs, or bare PATHs with --get")
+    parser.add_argument("--help-llm", action="store_true", dest="help_llm",
+                        help="print the dense full reference written for LLM "
+                             "callers, then exit")
     parser.add_argument("--get", action="store_true",
                         help="print current values instead of editing")
     parser.add_argument("--delete", action="store_true",
@@ -318,6 +321,13 @@ def finalize(args, data, edits):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+
+    # Handled before parsing because FILE is a required positional, and the
+    # whole point of this flag is to be callable with nothing else.
+    if "--help-llm" in argv:
+        sys.stdout.write(help_llm.render())
+        return 0
+
     args = build_parser().parse_args(preprocess_argv(argv))
 
     if not args.args:

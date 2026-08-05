@@ -40,6 +40,11 @@ Five modules under `src/yamledit/`, each with one job:
 - **`yamlio.py`** — round-trip load/save.
 - **`schema.py`** — optional post-edit JSON Schema validation.
 - **`cli.py`** — argparse, the batch driver, and output formatting.
+- **`help_llm.py`** — the `--help-llm` reference. This is the documentation LLM callers actually
+  read, so it must stay true: `tests/test_help_llm.py` checks its FLAGS section against the real
+  parser in both directions. Add a CLI flag and that test fails until it's documented. It is
+  handled in `main()` *before* argparse, since `FILE` is a required positional and the flag has to
+  work alone. Note the text is `.format()`ed, so literal braces in it must be doubled.
 
 ### Things that will bite you
 

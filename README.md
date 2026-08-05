@@ -134,6 +134,22 @@ Use `--dry-run` to see exactly what a batch would do without touching anything.
 
 ---
 
+## Documentation for LLM callers
+
+`--help-llm` prints a single dense reference covering everything an agent needs:
+invocation forms, exit codes, the full output and JSON contract, every rule that causes a
+refusal (and its fix), and the batching guidance. It links the YAML Path specification rather
+than reproducing it.
+
+```bash
+python yamledit.pyz --help-llm
+```
+
+It needs no other arguments. A `SKILL.md` or system prompt should just tell the model to run
+that once, rather than embedding a copy of the docs that will drift.
+
+`--help` remains the normal, shorter human help.
+
 ## Path syntax
 
 Paths use the [YAML Path](https://github.com/wwkimball/yamlpath) grammar. Dot and slash
@@ -211,6 +227,7 @@ Deleting through a multi-match path still needs `--all`, and deletes are atomic 
 
 | Flag | Effect |
 |---|---|
+| `--help-llm` | print the dense full reference written for LLM callers |
 | `--get` | print values instead of editing |
 | `--delete` | delete every node matched by the given bare paths |
 | `--json` | structured output (`ok`, `edits`/`results`, `schema_violations`) |

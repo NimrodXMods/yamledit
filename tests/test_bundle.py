@@ -37,6 +37,14 @@ def test_artifact_runs(artifact):
 
 
 @pytest.mark.parametrize("artifact", ARTIFACTS)
+def test_artifact_serves_the_llm_reference(artifact):
+    """Skills point LLMs at this, so it has to work from the shipped file."""
+    result = invoke(artifact, "--help-llm")
+    assert result.returncode == 0
+    assert "PREFER ONE CALL" in result.stdout
+
+
+@pytest.mark.parametrize("artifact", ARTIFACTS)
 def test_artifact_edits_a_document(artifact, tmp_path):
     target = tmp_path / "c.yaml"
     shutil.copy(TEMPLATES / "character_template.yaml", target)
