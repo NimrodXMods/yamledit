@@ -429,3 +429,11 @@ See [CLAUDE.md](CLAUDE.md) for architecture notes and the design constraints beh
 `yamlpath`, `ruamel.yaml`, `fastjsonschema` (plus `python-dateutil` and `six`, via yamlpath) —
 all pure Python, all bundled. The build fails if a compiled binary or `.pyc` ever reaches the
 staged tree, because that portability is the whole point.
+
+## Contributing
+
+This project uses [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/#specification)
+
+## License
+
+See the [[LICENSE]] file.
