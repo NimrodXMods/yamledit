@@ -3,6 +3,8 @@
 Targeted, low-token edits to YAML files from the command line, with the full YAML Path
 query grammar and writes that don't destroy your file.
 
+Software for LLMs, by LLMs. (Well ok so they needed some human assistance.)
+
 It is built to be driven by an LLM agent. That shapes two things:
 
 - **Output is terse and parseable.** One line per edit, or `--json` for a structured payload.
@@ -506,4 +508,4 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/en/
 
 ## License
 
-See the [[LICENSE]] file.
+See the [LICENSE.md](LICENSE.md) file.
