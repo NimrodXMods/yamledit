@@ -93,6 +93,14 @@ Five modules under `src/yamledit/`, each with one job:
 - **`""[:1] in "{["` is True.** Empty string is a substring of everything, so the emptiness
   check in `plan()`'s mapping branch is load-bearing once payloads make an empty `raw_value`
   reachable.
+- **An emptied collection must lose its block-style flag.** A list or mapping loaded from block
+  style carries an explicit block-style flag; emptied, it has no items to indent under its key,
+  and ruamel writes the `[]` on the next line at column 0 — outside the parent mapping, so the
+  file stops parsing. A comment on the key is what exposes it, by forcing the line break that
+  strands the `[]`. `yamlio.flow_empty_collections()` clears the flag at save time, restoring
+  the spelling such a field has when empty in a hand-written file. It lives in `save()` rather
+  than at each mutation site because `!delete` and `-ITEM` can both empty a collection, and a
+  document can arrive already carrying one. See issue #2.
 - **Never trust the platform locale for I/O.** `sys.stdin`, `sys.stdout` and `sys.stderr` all
   default to it — cp1252 on Windows — and the script interface exists to carry exactly the
   prose that breaks: em-dashes, smart quotes, CJK. Two distinct bugs came from this, both

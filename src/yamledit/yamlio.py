@@ -65,6 +65,42 @@ def coerce_block_scalars(node):
     return None
 
 
+def flow_empty_collections(node):
+    """Render collections that have become empty as `[]` / `{}` inline.
+
+    A collection loaded from block style carries an explicit block-style flag.
+    Emptied, it has no items to indent under its key, and ruamel writes the
+    `[]` on the *next* line at column 0 - outside the parent mapping, so the
+    file no longer parses. A comment on the key is what exposes it, by forcing
+    the line break that leaves `[]` stranded:
+
+        custom_moves:       # list of {trigger, effect}
+        []
+        other_field: hello
+
+    Clearing the flag restores exactly the spelling such a field has when it is
+    empty in a hand-written file - `custom_moves: []  # list of ...` - comment
+    and all. Only empty collections are touched, so a block-style list that
+    still has items keeps its style.
+
+    Applied to the whole tree at save time rather than at each mutation site:
+    --delete, `!delete` and `-ITEM` can all empty a collection, and a document
+    can also arrive already carrying one from an earlier write.
+    """
+    if isinstance(node, dict):
+        children = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return
+
+    if not len(node) and hasattr(node, "fa") and node.fa.flow_style() is False:
+        node.fa.set_flow_style()
+
+    for value in children:
+        flow_empty_collections(value)
+
+
 def save(file_path, data, editor=None):
     """Write the document atomically.
 
@@ -73,6 +109,7 @@ def save(file_path, data, editor=None):
     """
     editor = editor or get_editor()
     coerce_block_scalars(data)
+    flow_empty_collections(data)
 
     directory = os.path.dirname(os.path.abspath(file_path)) or "."
     handle, temp_path = tempfile.mkstemp(
