@@ -16,25 +16,38 @@ Comments, quoting, flow style and blank lines are preserved. Multi-line strings
 are written as `|` block scalars.
 
 INVOCATION
-  yamledit FILE PATH VALUE [PATH VALUE ...]   edit; pairs, applied in order
-  yamledit FILE PATH [PATH ...] --get         read
-  yamledit FILE PATH [PATH ...] --delete      remove nodes
+  Operations are read from stdin, never from the command line. ALWAYS use a
+  quoted heredoc:
+
+    yamledit FILE [flags] <<'EOF'
+    PATH -> VALUE
+    EOF
+
+  The quotes around EOF matter: they stop the shell touching the text, so
+  nothing inside ever needs escaping - not apostrophes, quotes, em-dashes, $,
+  backticks, * or !. Write values exactly as they should appear in the file.
+  Without a POSIX shell, use --script FILE, or pipe the same text in.
 
 EXIT CODES
   0  success        1  any failure (nothing was written)
 
-PREFER ONE CALL. Every pair in an edit, and every path in a --get, is handled in
-a single invocation. Do not read the file to find a value; query it. Do not make
-N calls to change N fields.
-  yamledit c.yaml hp.current -4 xp +1 gear +torch debilities +shaky
-  yamledit c.yaml hp.current hp.max xp level --get
+PREFER ONE CALL. One script does every read and every write. Do not read the
+file to find a value; query it in the same script that edits it.
 
 ORDERING AND ATOMICITY
-  Edits apply in order and each sees the previous one's result, so `xp +1 xp +1`
-  adds 2. Everything happens in memory; the file is written once at the end. Any
-  failure -> nothing is written, file is byte-identical. There is no partial
-  write to recover from, so just make the edit: a failed call costs nothing and
-  reports exactly what was wrong.
+  Lines apply in order and each sees the previous one's result, so `xp -> +1`
+  twice adds 2, and a `?` after an edit reports the edited value. Everything
+  happens in memory; the file is written once at the end. Any failure ->
+  nothing is written, file is byte-identical. There is no partial write to
+  recover from, so just make the edit: a failed call costs nothing and reports
+  exactly what was wrong, with the line number.
+
+WHEN TO --dry-run
+  Rarely. Atomicity already provides the safety it is usually reached for: a
+  bad script writes nothing. Reserve it for migration-shaped work - multi-field
+  restructuring where seeing the whole change set first has real value. Apply
+  ordinary field updates directly; dry-running every edit doubles the calls and
+  adds no meaningful safety.
 
 PATH SYNTAX (subset shown; full spec: {spec_url})
   key.sub            mapping key            /key/sub is equivalent
@@ -42,34 +55,41 @@ PATH SYNTAX (subset shown; full spec: {spec_url})
   parent.*           every immediate child
   **.key             deep traversal at any depth
   [key=value]        search; ops = ^ $ % < > <= >= =~ ; negate [!key=value]
-  [key="two words"]  a search value containing spaces MUST be quoted inside the
-                     path. Unquoted, it ends at the first space and the rest is
-                     dropped, so the search silently looks for the run-together
-                     text and matches nothing. Shell quotes do not count - they
-                     are gone before yamledit sees the path. Names with spaces
-                     are common, so this is the usual cause of a search that
-                     "should" match.
+  [key="two words"]  a search value containing spaces MUST be quoted inside
+                     the path, as shown. Unquoted it ends at the first space
+                     and matches nothing. This is the path grammar, not the
+                     shell, so the heredoc does not save you here.
   [has_child(k)] [max(k)] [min(k)] [distinct()] [unique()] [parent()] [name()]
   [0:3]              slice
   (a)+(b)            collectors, combine with + - &
   "key with space"   quoted        key\\.with\\.dots   escaped
-  Quote paths containing * [ ( ! so the shell does not expand them.
 
 VALUE SYNTAX
-  +N  -N        numeric delta on the current value      hp.current -4
-  +ITEM         append to a list                        gear +torch
-  -ITEM         remove first matching element           gear -rations
+  Every line is `PATH -> VALUE`. The FIRST ` -> ` splits it; later ones belong
+  to the value, so `note -> a -> b` sets the string 'a -> b'. Blank lines and
+  lines starting with # are ignored.
+  ?             READ this path instead of writing it     hp.current -> ?
+  +N  -N        numeric delta on the current value       hp.current -> -4
+  +ITEM         append to a list                         gear -> +torch
+  -ITEM         remove first matching element            gear -> -rations
   +{{k: v}}       append a short mapping (single line)
-  +@FILE  +@-   append a whole YAML doc from file/stdin; USE THIS for any
-                multi-line prose - inline forms cannot contain newlines
   =VALUE        clobber: replace the node outright, including a whole list or
-                mapping. =[] ={{a: 1}} =@FILE =scalar
+                mapping. =[] ={{a: 1}} =scalar
   !delete       remove the node
-  other         absolute set; int/float/bool/null if it looks like one, else str
-  Do NOT pass '--'. A value starting with '-' is handled anywhere on the line,
-  and everything after '--' is positional - so an option written after it turns
-  into a PATH VALUE pair instead. That is refused now, but the fix is simply to
-  never use '--'.
+  other         absolute set; int/float/bool/null if it looks like one, else
+                str. Spaces need no quoting: `name -> The Hollow Cabal`.
+
+BLOCKS AND FILES - for multi-line text, or anything structured
+  @NAME  ... NAME    literal text, verbatim, until a line reading exactly NAME
+  @@NAME ... NAME    the same, but the body is parsed as a YAML document
+  @<FILE             literal text read from a file
+  @@<FILE            a YAML document read from a file
+  The sigil picks the flavour, '<' picks the source, and '<' is the ONLY thing
+  that means "read a file". All four combine with + - and =:
+    notes -> @END          gear -> +@@<item.yaml     gear -> =@@<loadout.yaml
+  A literal block is the answer to any awkward value: its body is stored exactly
+  as written - colons, quotes, blank lines, '#' - and written back as a `|`
+  block scalar.
 
 RULES THAT CAUSE REFUSAL (all exit 1)
   Path matches >1 node on a write        -> pass --all
@@ -80,13 +100,14 @@ RULES THAT CAUSE REFUSAL (all exit 1)
   Bare value onto a mapping              -> use =VALUE, or edit a key inside it
   Delta onto a non-number                -> not applicable
   -ITEM whose item is not present        -> nothing to remove
-  These exist because a wrong path silently writing garbage is far more
-  expensive than a failed call. Read the error; it names the fix.
+  Reading a path that does not exist     -> not applicable
+  A line with no ' -> ' separator        -> every line needs one
+  These exist because a wrong path silently writing garbage costs far more than
+  a failed call. Read the error; it names the fix and the line.
 
 FLAGS
   --version          print the version and exit
-  --get              print values instead of editing
-  --delete           delete the nodes matched by the given bare paths
+  --script FILE      read the script from FILE instead of stdin ('-' is stdin)
   --json             machine-readable output (see below)
   --dry-run          report what would change, write nothing
   --create           permit creating paths that do not exist
@@ -98,45 +119,52 @@ OUTPUT
   Human, one line per change:  FILE: PATH  OLD -> NEW
   A number at or below zero adds:  WARNING: PATH is at or below 0
   Deletions show:  FILE: PATH  OLD -> (deleted)
-  --get prints the bare value for a single match, or `PATH: VALUE` per line when
-  a path matched several nodes.
+  Reads show:  PATH: VALUE - unless the script's only operation is one read,
+  which prints the bare value so it can be captured directly.
 
 JSON (--json)
-  edit/delete: {{"ok": true, "file": F, "dry_run": B,
-                "edits": [{{"op": OP, "path": P, "old": O, "new": N,
-                           "warning": W|null}}],
-                "schema_violations": [S]}}               // only if any
-  get:         {{"ok": true, "file": F,
-                "results": [{{"path": P, "value": V}}]}}   // one per match
-  failure:     {{"ok": false, "error": "..."}}
-  OP is set | delta | append | remove | create | delete. Use it rather than
-  inferring from nulls: a created key and an existing null key both give
+  success:  {{"ok": true, "file": F, "dry_run": B,
+             "records": [{{"op": OP, "path": P, "old": O, "new": N,
+                          "warning": W|null}},
+                         {{"op": "read", "path": P, "value": V}}],
+             "schema_violations": [S]}}               // only if any
+  failure:  {{"ok": false, "error": "..."}}
+  One records array, in script order, carrying reads and writes together.
+  OP is read | set | delta | append | remove | create | delete. Use it rather
+  than inferring from nulls: a created key and an existing null key both give
   "old": null, and a deleted node and a node set to null both give "new": null.
   Prefer --json when parsing. Check "ok", or just the exit code.
 
 SCHEMA
   --schema validates after the edits and before the write, so a violation aborts
-  the batch and leaves the file untouched. Schemas should be selectively open:
-  additionalProperties false on fixed shapes, open where new keys are expected.
-  Otherwise a typo like hp.currnet is accepted as a new field.
+  the script and leaves the file untouched. Schemas should be selectively open:
+  additionalProperties false on fixed shapes, open where new keys are expected,
+  or a typo like hp.currnet is accepted as a new field.
 
 CONFIG AND HOOKS
-  A deployment may ship a config file that presets --schema and runs a command
-  after each successful write (to regenerate a rendered view, say). Nothing is
-  required of you: it is automatic. A "WARNING: hook ..." line means that
-  command failed, not that your edit failed - the edit was still written.
+  A deployment may ship a config that presets --schema and runs a command after
+  each successful write. Nothing is required of you: it is automatic. A
+  "WARNING: hook ..." line means that command failed, not your edit - the edit
+  was still written.
 
 EXAMPLES
-  yamledit c.yaml hp.current -4 xp +1              two edits, one call
-  yamledit c.yaml 'stats.*.score' --get            all six, labelled
-  yamledit c.yaml 'stats.*.score' 12 --all         write all six
-  yamledit g.yaml 'fronts[name="The Hollow Cabal"].dangers[0].checked' true
-  yamledit g.yaml session_log +@recap.yaml         prose entry from a file
-  yamledit c.yaml gear '=[]'                       empty a list
-  yamledit g.yaml open_threads '--Some thread'     remove the item '-Some thread'
-  yamledit g.yaml active_combat '=[{{monster: Ghoul, hp: 9}}]' --create
-  yamledit c.yaml notes '!delete' xp +1            delete and edit together
-  yamledit c.yaml tmp scratch --delete             delete several keys
+  yamledit c.yaml <<'EOF'
+  hp.current -> -4                       reads and writes, one call, in order
+  gear -> +torch
+  open_threads -> -Some thread           a leading '-' needs no escaping
+  notes -> !delete
+  name -> The Hollow Cabal               spaces need no quotes
+  hp.current -> ?                        prints `hp.current: 16`
+  EOF
+
+  yamledit g.yaml --create <<'EOF'
+  fronts[name="The Hollow Cabal"].dangers[0].checked -> true
+  active_combat -> =[{{monster: Ghoul, hp: 9}}]
+  session_log -> +@LOGEND
+  The envoy said "no" - twice. Costs: 3 coin; see note #4.
+  A second paragraph, stored verbatim.
+  LOGEND
+  EOF
 """
 
 

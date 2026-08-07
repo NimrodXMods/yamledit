@@ -8,8 +8,6 @@ is called. That split is what lets --dry-run report exactly what would happen
 without touching the document, and it lets the CLI abort a whole batch before
 anything has been modified.
 """
-import sys
-
 from ruamel.yaml import YAML
 
 
@@ -96,22 +94,13 @@ def _load_yaml_fragment(text):
 def parse_item(raw):
     """Parse the ITEM portion of a +ITEM/-ITEM list operation.
 
-    Normally a scalar via parse_value(), but two extra forms let one operation
-    append or remove a whole mapping rather than just a scalar:
+    Normally a scalar via parse_value(), with one extra form:
 
-      '@FILE' / '@-'    load a full YAML document from FILE (or stdin). Ordinary
-                        block-style YAML, so multi-line prose fields work - this
-                        is the way to append anything with real text in it.
       '{...}' / '[...]' inline flow-style YAML. Single-line values only.
+
+    Anything larger - multi-line prose, a document from a file - arrives already
+    parsed as a payload, resolved by script.py before it ever reaches here.
     """
-    if raw.startswith("@"):
-        target = raw[1:]
-        if target == "-":
-            text = sys.stdin.read()
-        else:
-            with open(target, "r", encoding="utf-8") as handle:
-                text = handle.read()
-        return _load_yaml_fragment(text)
     if raw[:1] in "{[":
         try:
             return _load_yaml_fragment(raw)
@@ -136,7 +125,7 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def plan(old_value, raw_value, path_label):
+def plan(old_value, raw_value, path_label, payload=None):
     """Work out what one edit would do, without doing it.
 
     Dispatch order is significant and intentionally refuses ambiguity:
@@ -149,25 +138,38 @@ def plan(old_value, raw_value, path_label):
     2. Value looks like a signed number -> arithmetic against the current value.
        This is the common case (`hp.current -4`).
     3. Otherwise -> absolute set.
+
+    `payload` carries an already-resolved value from a block or file form, in
+    which case raw_value holds only the operator. It short-circuits every parse
+    below but none of the guards: a block still may not overwrite a collection
+    without '=', because arriving as prose says nothing about whether clobbering
+    the node was intended.
     """
     if raw_value.startswith(CLOBBER_PREFIX):
-        new_value = parse_item(strip_clobber(raw_value))
+        new_value = (payload if payload is not None
+                     else parse_item(strip_clobber(raw_value)))
         return Edit(path_label, old_value, new_value,
                     _zero_warning(new_value, path_label), op=OP_SET)
 
     if isinstance(old_value, list):
-        return _plan_list_op(old_value, raw_value, path_label)
+        return _plan_list_op(old_value, raw_value, path_label, payload)
 
     # Any bare assignment onto a mapping would destroy the whole mapping: a
     # scalar replaces it outright, and a '{...}' literal is worse still,
     # becoming a quoted string that merely looks like a mapping. Overwriting a
     # collection is only ever allowed through the explicit '=' form.
     if isinstance(old_value, dict):
+        # `"" in "{["` is True, so the emptiness check is load-bearing: a
+        # payload arrives with an empty raw_value and must not index [0].
         detail = (" (a bare {!r} would be stored as a string)".format(
-            raw_value[0]) if raw_value[:1] in "{[" else "")
+            raw_value[0]) if raw_value[:1] and raw_value[:1] in "{[" else "")
         raise OpError(
             "{!r} is a mapping{}; use ={} to replace it, or edit a key inside "
             "it".format(path_label, detail, raw_value))
+
+    if payload is not None:
+        return Edit(path_label, old_value, payload,
+                    _zero_warning(payload, path_label), op=OP_SET)
 
     if is_delta(raw_value):
         if not _is_number(old_value):
@@ -194,18 +196,20 @@ def _zero_warning(value, path_label):
     return None
 
 
-def _plan_list_op(old_value, raw_value, path_label):
+def _plan_list_op(old_value, raw_value, path_label, payload=None):
     if not raw_value or raw_value[0] not in "+-":
         raise OpError(
             "{!r} is a list; use +ITEM to append, -ITEM to remove an item, or "
             "={} to replace the whole list".format(path_label, raw_value))
 
     op, item_raw = raw_value[0], raw_value[1:]
-    if not item_raw:
-        raise OpError(
-            "no item given after {!r} for list append/remove".format(op))
-
-    item = parse_item(item_raw)
+    if payload is not None:
+        item = payload
+    else:
+        if not item_raw:
+            raise OpError(
+                "no item given after {!r} for list append/remove".format(op))
+        item = parse_item(item_raw)
     before = list(old_value)
 
     if op == "+":

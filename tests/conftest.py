@@ -1,3 +1,4 @@
+import io
 import shutil
 import sys
 from pathlib import Path
@@ -28,11 +29,16 @@ def gmsecret(tmp_path):
 
 
 @pytest.fixture
-def run():
-    """Invoke the CLI in-process and capture its exit code."""
+def run(monkeypatch):
+    """Invoke the CLI in-process with a script on stdin, returning its code.
+
+    stdin is always replaced, even when no script is given: pytest's own stdin
+    stand-in raises on read, which would mask the CLI's own handling.
+    """
     from yamledit.cli import main
 
-    def _run(*argv):
+    def _run(*argv, script=""):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(script))
         return main([str(arg) for arg in argv])
 
     return _run

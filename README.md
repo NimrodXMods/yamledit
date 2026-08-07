@@ -17,24 +17,39 @@ there is a Python interpreter — no `pip install`, no virtualenv, no per-sessio
 
 ## Quick start
 
-```bash
-python yamledit.pyz sheet.yaml hp.current -4
-# sheet.yaml: hp.current  20 -> 16
+Operations are read from **stdin**, one per line, as `PATH -> VALUE`:
 
-python yamledit.pyz sheet.yaml hp.current --get
-# 16
+```bash
+python yamledit.pyz sheet.yaml <<'EOF'
+hp.current -> -4
+hp.current -> ?
+EOF
+# sheet.yaml: hp.current  20 -> 16
+# hp.current: 16
 ```
+
+### Why stdin
+
+Because the shell is the problem. Passing edits as arguments means every value has to survive
+shell quoting *and* yamledit's value grammar *and* YAML escaping, all at once — and prose with
+an apostrophe, an em-dash or a `$` in it loses that fight. Inside a **quoted** heredoc
+(`<<'EOF'`) the shell expands nothing at all, so there is one grammar to learn and nothing,
+anywhere, needs escaping.
 
 ## Running it
 
 ```bash
 # Built artifacts - no dependencies required
-python dist/yamledit.pyz FILE PATH VALUE
-python dist/yamledit.py  FILE PATH VALUE
+python dist/yamledit.pyz FILE < script
+python dist/yamledit.py  FILE --script script
 
 # From source - needs the dependencies and PYTHONPATH
-PYTHONPATH=src python -m yamledit FILE PATH VALUE
+PYTHONPATH=src python -m yamledit FILE < script
 ```
+
+The script can arrive three ways: a heredoc, a plain pipe, or `--script FILE` (`-` means
+stdin). The heredoc is the one to teach; the others exist for callers without a POSIX shell,
+including harnesses that invoke the binary with no shell at all.
 
 Two artifacts are produced, both from the same staged tree and behaviourally identical:
 
@@ -52,94 +67,101 @@ regardless of platform or interpreter build.
 
 Batching is the main reason this tool exists in its current form. Every separate invocation
 costs a process spawn *and* a tool-call round trip, and the alternative — reading the whole
-file to find one number — costs far more tokens than the edit itself. Both queries and
-updates take as many arguments as you want in a single call.
+file to find one number — costs far more tokens than the edit itself. One script does as many
+reads and writes as you want.
 
-### Batch queries
+### Reads and writes in one script
 
-Pass several paths with `--get`. Each result is labelled, so you can pull a whole dashboard
-of state in one call without ever reading the file:
+A read is just another line, written `PATH -> ?`. So a whole dashboard of state, the edits
+that act on it, and the confirmation afterwards are a single call:
 
 ```bash
-yamledit sheet.yaml hp.current hp.max xp level --get
-# hp.current: 18
+yamledit sheet.yaml <<'EOF'
+hp.current -> ?
+hp.max -> ?
+hp.current -> -4
+xp -> +1
+gear -> +torch
+gear -> -rations
+debilities -> +shaky
+hp.current -> ?
+EOF
+# hp.current: 20
 # hp.max: 20
-# xp: 3
-# level: 2
-```
-
-Queries can be wildcards or searches, and they compose in the same call:
-
-```bash
-yamledit sheet.yaml 'stats.*.score' 'gear' 'debilities' --get
-```
-
-With `--json` you get one flat `results` array with every match resolved to its concrete
-path — including the individual expansions of a wildcard:
-
-```bash
-yamledit sheet.yaml hp.current 'stats.*.score' --get --json
-```
-```json
-{
-  "ok": true,
-  "file": "sheet.yaml",
-  "results": [
-    {"path": "hp.current", "value": 18},
-    {"path": "stats.str.score", "value": 0},
-    {"path": "stats.dex.score", "value": 0}
-  ]
-}
-```
-
-### Batch updates
-
-Pass repeated `PATH VALUE` pairs. A whole combat round, or an entire end-of-session
-bookkeeping pass, becomes one call:
-
-```bash
-yamledit sheet.yaml hp.current -4 xp +1 gear +torch gear -rations debilities +shaky
 # sheet.yaml: hp.current  20 -> 16
 # sheet.yaml: xp  2 -> 3
 # sheet.yaml: gear  ['rope', 'rations'] -> ['rope', 'rations', 'torch']
 # sheet.yaml: gear  ['rope', 'rations', 'torch'] -> ['rope', 'torch']
 # sheet.yaml: debilities  [] -> ['shaky']
+# hp.current: 16
 ```
 
-Different verbs mix freely in one batch — deltas, absolute sets, list appends and removals:
+Reads can be wildcards or searches, and every match is resolved to its concrete path:
 
 ```bash
-yamledit gm.yaml \
-    session_number +1 \
-    'fronts[0].dangers[0].portents[1].checked' true \
-    pause_state.location "The Drowned Chapel" \
-    session_log +@recap.yaml
+yamledit sheet.yaml <<'EOF'
+stats.*.score -> ?
+EOF
+# stats.str.score: 0
+# stats.dex.score: 0
+# ...
 ```
 
-**Edits apply in order, and each sees the last one's result.** `xp +1 xp +1` leaves `xp` two
-higher, and the reported before/after values chain accordingly — as in the `gear` lines above,
-where the removal operates on the list the append just produced.
+A script whose only operation is a single read prints the bare value instead, so it stays
+trivially consumable:
+
+```bash
+HP=$(yamledit sheet.yaml <<'EOF'
+hp.current -> ?
+EOF
+)
+```
+
+Different verbs mix freely — deltas, absolute sets, list appends and removals, deletions:
+
+```bash
+yamledit gm.yaml <<'EOF'
+session_number -> +1
+fronts[0].dangers[0].portents[1].checked -> true
+pause_state.location -> The Drowned Chapel
+scratch -> !delete
+EOF
+```
+
+Note `pause_state.location` needs no quotes around its multi-word value. The ` -> ` separator
+is what makes that unambiguous.
+
+**Lines apply in order, and each sees the last one's result.** `xp -> +1` twice leaves `xp`
+two higher, the reported before/after values chain accordingly — as in the `gear` lines above,
+where the removal operates on the list the append just produced — and a `?` placed after an
+edit reports the edited value.
 
 **The batch is atomic.** Everything happens to an in-memory copy, and the file is written once
 at the very end. If any edit fails — bad path, type mismatch, schema violation — nothing is
 written and the file is left byte-identical. There is no half-applied state to clean up.
 
 ```bash
-yamledit sheet.yaml xp +100 hp.currnet 5
+yamledit sheet.yaml <<'EOF'
+xp -> +100
+hp.currnet -> 5
+EOF
 # ERROR: 'hp.currnet' does not exist (use --create to add it)
 # ...and xp was NOT incremented.
 ```
 
-Use `--dry-run` to see exactly what a batch would do without touching anything.
+That atomicity is also the reason **`--dry-run` is rarely worth it**: a bad script writes
+nothing, so the failure it guards against cannot happen. Reserve it for migration-shaped work
+— multi-field restructuring where seeing the whole change set first has real value — and apply
+ordinary updates directly.
 
 ---
 
 ## Documentation for LLM callers
 
-`--help-llm` prints a single dense reference covering everything an agent needs:
-invocation forms, exit codes, the full output and JSON contract, every rule that causes a
-refusal (and its fix), and the batching guidance. It links the YAML Path specification rather
-than reproducing it.
+`--help-llm` prints a single dense reference covering everything an agent needs: the script
+grammar, exit codes, the full output and JSON contract, every rule that causes a refusal (and
+its fix), and the batching guidance. It links the YAML Path specification rather than
+reproducing it.
 
 ```bash
 python yamledit.pyz --help-llm
@@ -172,16 +194,48 @@ notation are equivalent.
 
 ## Value syntax
 
+Every line is `PATH -> VALUE`. The **first** ` -> ` splits the line, so later ones simply
+belong to the value: `note -> a -> b` sets the string `a -> b`. Blank lines and lines
+starting with `#` are ignored.
+
 | Form | Effect |
 |---|---|
-| `+N` / `-N` | numeric delta against the current value — `hp.current -4` |
+| `?` | **read** this path instead of writing it |
+| `+N` / `-N` | numeric delta against the current value — `hp.current -> -4` |
 | `+ITEM` | append to a list |
 | `-ITEM` | remove the first matching element from a list |
 | `+{k: v}` | append a short mapping (inline flow YAML, single line only) |
-| `+@FILE` / `+@-` | append a whole YAML document from a file or stdin — **use this for anything with multi-line prose** |
 | `=VALUE` | **clobber** — replace the node outright, including a whole list or mapping |
 | `!delete` | remove the node entirely |
-| anything else | absolute set; parsed as int/float/bool/null if it looks like one, else a string |
+| anything else | absolute set; parsed as int/float/bool/null if it looks like one, else a string. Spaces need no quoting |
+
+### Blocks and files
+
+Anything multi-line, or anything structured, comes from a block or a file. Two orthogonal
+axes — the sigil picks the flavour, `<` picks the source:
+
+| | inline block | from a file |
+|---|---|---|
+| **literal text** | `@NAME` … `NAME` | `@<FILE` |
+| **parsed YAML** | `@@NAME` … `NAME` | `@@<FILE` |
+
+All four combine with `+`, `-` and `=`. **`<` is the only thing that ever means "read a
+file"**, which is what makes the rule exceptionless: `notes -> @recap.yaml` opens a block
+terminated by a line reading `recap.yaml`, not a file.
+
+A literal block is the answer to any awkward value. Its body is stored exactly as written and
+comes back out as a `|` block scalar:
+
+```bash
+yamledit gm.yaml <<'EOF'
+session_log -> +@LOGEND
+The Cabal's envoy said "no" — twice. Costs: 3 coin; see note #4.
+
+A second paragraph, stored verbatim: colons, quotes, blank lines and all.
+LOGEND
+fronts -> +@@<new_front.yaml
+EOF
+```
 
 ### Clobbering and deleting
 
@@ -189,39 +243,41 @@ Replacing a whole collection and removing a key are both "I really mean it" oper
 each has explicit syntax. Nothing else can overwrite a list or a mapping.
 
 ```bash
-yamledit sheet.yaml gear '=[]'                        # empty the list
-yamledit sheet.yaml gear '=[sword, shield]'           # replace it outright
-yamledit sheet.yaml gear '=@loadout.yaml'             # replace it from a file
-yamledit sheet.yaml hp '={current: 3, max: 9}'        # replace a mapping
+yamledit sheet.yaml <<'EOF'
+gear -> =[]                        # empty the list
+gear -> =[sword, shield]           # replace it outright
+gear -> =@@<loadout.yaml           # replace it from a file
+hp -> ={current: 3, max: 9}        # replace a mapping
+EOF
 ```
 
 Without the `=`, a structured value is refused rather than stored as a string that merely
 looks like a mapping:
 
 ```bash
-yamledit sheet.yaml hp '{current: 3, max: 9}'
+yamledit sheet.yaml <<'EOF'
+hp -> {current: 3, max: 9}
+EOF
 # ERROR: 'hp' is a mapping; a bare '{' would be stored as a string.
 #        Use ={current: 3, max: 9} to replace it, or edit a key inside it
 ```
 
-Deletion comes in two forms. `--delete` takes bare paths, like `--get`:
+Deletion is the `!delete` value, so it interleaves with edits in one script:
 
 ```bash
-yamledit sheet.yaml notes tmp 'npcs[3]' --delete
+yamledit sheet.yaml <<'EOF'
+notes -> !delete
+npcs[3] -> !delete
+xp -> +1
+EOF
 # sheet.yaml: notes  hi -> (deleted)
-# sheet.yaml: tmp  junk -> (deleted)
 # sheet.yaml: npcs[3]  {'name': 'Sera'} -> (deleted)
-```
-
-…and the `!delete` value lets deletions interleave with edits in a single batch:
-
-```bash
-yamledit sheet.yaml notes '!delete' xp +1 hp.current -4
+# sheet.yaml: xp  2 -> 3
 ```
 
 Deleting through a multi-match path still needs `--all`, and deletes are atomic and
 `--dry-run`-able like any other edit. To store the literal string `!delete`, clobber it:
-`notes '=!delete'`.
+`notes -> =!delete`.
 
 ## Options
 
@@ -229,9 +285,8 @@ Deleting through a multi-match path still needs `--all`, and deletes are atomic 
 |---|---|
 | `--help-llm` | print the dense full reference written for LLM callers |
 | `--version` | print the version and exit |
-| `--get` | print values instead of editing |
-| `--delete` | delete every node matched by the given bare paths |
-| `--json` | structured output (`ok`, `edits`/`results`, `schema_violations`) |
+| `--script FILE` | read the script from `FILE` instead of stdin (`-` means stdin) |
+| `--json` | structured output (`ok`, `records`, `schema_violations`) |
 | `--dry-run` | report what would change, write nothing |
 | `--create` | allow creating paths that don't exist yet (absolute sets only) |
 | `--all` | allow one path to edit *every* node it matches |
@@ -240,12 +295,14 @@ Deleting through a multi-match path still needs `--all`, and deletes are atomic 
 
 ### Why `--create` and `--all` are opt-in
 
-Both defaults exist to catch typos. Without `--create`, `hp.currnet 5` is an error instead of
-a brand-new field nobody notices. Without `--all`, `stats.*.score 12` is refused rather than
-quietly rewriting six values at once:
+Both defaults exist to catch typos. Without `--create`, `hp.currnet -> 5` is an error instead
+of a brand-new field nobody notices. Without `--all`, `stats.*.score -> 12` is refused rather
+than quietly rewriting six values at once:
 
 ```bash
-yamledit sheet.yaml 'stats.*.score' 12
+yamledit sheet.yaml <<'EOF'
+stats.*.score -> 12
+EOF
 # ERROR: 'stats.*.score' matches 6 nodes; pass --all to edit them all, or narrow the path
 ```
 
@@ -259,22 +316,25 @@ pass unnoticed.
 **Exit `0` on success, `1` on any failure** — and a failure always means nothing was written.
 Callers can branch on the exit code alone and never need to parse anything.
 
-Human output is one line per change:
+Human output is one line per operation:
 
 ```
+hp.current: 20
 sheet.yaml: hp.current  20 -> 16
 WARNING: hp.current is at or below 0
 sheet.yaml: notes  hi -> (deleted)
 ```
 
-`--json` gives the same information structured:
+`--json` gives the same information structured, as a single `records` array in script order
+carrying reads and writes together:
 
 ```json
 {
   "ok": true,
   "file": "sheet.yaml",
   "dry_run": false,
-  "edits": [
+  "records": [
+    {"op": "read", "path": "hp.current", "value": 20},
     {"op": "delta", "path": "hp.current", "old": 20, "new": 16, "warning": null},
     {"op": "append", "path": "gear", "old": ["rope"], "new": ["rope", "torch"], "warning": null}
   ]
@@ -282,15 +342,15 @@ sheet.yaml: notes  hi -> (deleted)
 ```
 
 `schema_violations` appears only when there are any, and `hook` only when a hook actually ran.
-Failures are `{"ok": false, "error": "..."}`. `--get` uses `results` instead of `edits`, with
-`path` and `value` per match.
+Failures are `{"ok": false, "error": "..."}`.
 
 ### The `op` field
 
-Every edit record says what happened, rather than leaving you to infer it:
+Every record says what happened, rather than leaving you to infer it:
 
 | `op` | Meaning |
 |---|---|
+| `read` | a `?` query; carries `value` instead of `old`/`new` |
 | `set` | absolute assignment, including a `=VALUE` clobber |
 | `delta` | numeric `+N` / `-N` applied to the previous value |
 | `append` | `+ITEM` added to a list |
@@ -310,7 +370,9 @@ set to `null` both report `new: null`. Only `op` separates them.
 aborts the whole batch and leaves the file untouched.
 
 ```bash
-yamledit sheet.yaml hp.currnet 5 --create --schema character.schema.yaml
+yamledit sheet.yaml --create --schema character.schema.yaml <<'EOF'
+hp.currnet -> 5
+EOF
 # ERROR: schema validation failed: data.hp must not contain {'currnet'} properties
 #        (nothing was written)
 ```
@@ -360,14 +422,14 @@ key, or malformed YAML: a broken config fails loudly rather than being ignored.
 
 ### The hook contract
 
-Hooks run **only after a write actually happened** — never on `--get`, `--dry-run`, or a failed
-batch — once per invocation, not per edit. The hook receives:
+Hooks run **only after a write actually happened** — never on a read-only script, a
+`--dry-run`, or a failed script — once per invocation, not per operation. The hook receives:
 
 - the edited file's path as its **final argument**;
-- `YAMLEDIT_FILE`, `YAMLEDIT_PATHS` (newline-separated), `YAMLEDIT_VERSION`, `YAMLEDIT_HOOK=1` in
-  its **environment**;
+- `YAMLEDIT_FILE`, `YAMLEDIT_PATHS` (newline-separated, and naming only paths that actually
+  changed — reads are excluded), `YAMLEDIT_VERSION`, `YAMLEDIT_HOOK=1` in its **environment**;
 - the `--json` payload on **stdin** — deltas only (`op`, `path`, `old`, `new`), never file
-  contents. Run the same edit with `--json` to see exactly what a hook will get.
+  contents. Run the same script with `--json` to see exactly what a hook will get.
 
 A failing hook **warns on stderr but does not change yamledit's exit code**. The write already
 succeeded, and reporting failure would tell a caller its edit didn't land and invite a retry that
@@ -398,7 +460,15 @@ reads every session.
   PowerShell. Dot notation is unaffected.
 - **`dist/` is a snapshot.** Re-run `python build.py` after changing anything in `src/`.
 - **Running from source needs `PYTHONPATH=src`.** The bundles don't.
-- **Quote paths containing `*`, `[`, `(` or `!`** so your shell doesn't expand them.
+- **Quote the heredoc delimiter.** `<<'EOF'`, not `<<EOF`. Unquoted, the shell expands `$`,
+  backticks and backslashes inside the body, which is the entire problem stdin exists to
+  avoid.
+- **I/O is UTF-8 regardless of your locale.** The script is decoded as UTF-8 and output is
+  written as UTF-8, so em-dashes, smart quotes and CJK survive a Windows console that would
+  otherwise mangle or reject them.
+- **A search value containing spaces still needs quotes *inside* the path** —
+  `fronts[name="The Hollow Cabal"]`. That is the YAML Path grammar, not the shell, so the
+  heredoc does not save you there.
 
 ## Development
 

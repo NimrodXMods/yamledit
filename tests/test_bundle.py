@@ -27,10 +27,11 @@ ARTIFACTS = [pytest.param(PYZ, id="pyz"), pytest.param(SCRIPT, id="self-extracti
 NATIVE_SUFFIXES = (".exe", ".so", ".pyd", ".dll", ".dylib")
 
 
-def invoke(artifact, *args):
+def invoke(artifact, *args, script=""):
+    """Run a built artifact with the operation script on real piped stdin."""
     return subprocess.run(
         [sys.executable, str(artifact)] + [str(a) for a in args],
-        capture_output=True, text=True)
+        input=script, capture_output=True, text=True)
 
 
 @pytest.mark.parametrize("artifact", ARTIFACTS)
@@ -51,7 +52,7 @@ def test_artifact_edits_a_document(artifact, tmp_path):
     target = tmp_path / "c.yaml"
     shutil.copy(TEMPLATES / "character_template.yaml", target)
 
-    result = invoke(artifact, target, "xp", "+3", "hp.current", "12")
+    result = invoke(artifact, target, script="xp -> +3\nhp.current -> 12\n")
     assert result.returncode == 0, result.stderr
     assert "xp  0 -> 3" in result.stdout
 
@@ -66,7 +67,8 @@ def test_both_artifacts_agree(tmp_path):
     for artifact in (PYZ, SCRIPT):
         target = tmp_path / "{}.yaml".format(artifact.suffix.strip("."))
         shutil.copy(TEMPLATES / "character_template.yaml", target)
-        invoke(artifact, target, "hp.max", "20", "xp", "+3", "gear", "+torch")
+        invoke(artifact, target,
+               script="hp.max -> 20\nxp -> +3\ngear -> +torch\n")
         outputs.append(target.read_text(encoding="utf-8"))
     assert outputs[0] == outputs[1]
 
@@ -80,14 +82,14 @@ def test_failure_exits_nonzero(artifact, tmp_path):
     """
     target = tmp_path / "c.yaml"
     shutil.copy(TEMPLATES / "character_template.yaml", target)
-    assert invoke(artifact, target, "no.such.path", "1").returncode == 1
+    assert invoke(artifact, target, script="no.such.path -> 1\n").returncode == 1
 
 
 @pytest.mark.parametrize("artifact", ARTIFACTS)
 def test_success_exits_zero(artifact, tmp_path):
     target = tmp_path / "c.yaml"
     shutil.copy(TEMPLATES / "character_template.yaml", target)
-    assert invoke(artifact, target, "xp", "+1").returncode == 0
+    assert invoke(artifact, target, script="xp -> +1\n").returncode == 0
 
 
 @pytest.mark.parametrize("artifact", ARTIFACTS)
@@ -118,7 +120,8 @@ def test_config_is_found_beside_the_artifact(artifact, tmp_path):
         environment.pop(name, None)
 
     result = subprocess.run(
-        [sys.executable, str(copied), str(document), "xp", "+1"],
+        [sys.executable, str(copied), str(document)],
+        input="xp -> +1\n",
         capture_output=True, text=True, env=environment, cwd=str(tmp_path))
 
     assert result.returncode == 0, result.stderr

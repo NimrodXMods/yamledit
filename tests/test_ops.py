@@ -86,13 +86,43 @@ def test_inline_flow_mapping_item():
     assert edit.new == [{"session": 4, "title": "Recon"}]
 
 
-def test_item_from_yaml_file(tmp_path):
-    fragment = tmp_path / "entry.yaml"
-    fragment.write_text("session: 5\nrecap: |\n  Line one.\n  Line two.\n",
-                        encoding="utf-8")
-    edit = ops.plan([], "+@{}".format(fragment), "log")
-    assert edit.new[0]["session"] == 5
-    assert "\n" in edit.new[0]["recap"]
+def test_payload_appends_without_parsing_the_value():
+    """Block and file forms arrive already resolved; the operator is all that
+    is left in the value, so nothing about the item can be misread as syntax."""
+    edit = ops.plan([], "+", "log", payload="a -> b: 'quoted' — dash")
+    assert edit.new == ["a -> b: 'quoted' — dash"]
+
+
+def test_payload_may_be_multi_line():
+    edit = ops.plan([], "+", "log", payload="one\ntwo")
+    assert edit.new == ["one\ntwo"]
+
+
+def test_payload_may_be_a_mapping():
+    edit = ops.plan([], "+", "log", payload={"session": 5})
+    assert edit.new == [{"session": 5}]
+
+
+def test_payload_removes_from_a_list():
+    edit = ops.plan(["rope", "rations"], "-", "gear", payload="rations")
+    assert edit.new == ["rope"]
+
+
+def test_payload_clobbers_a_collection():
+    edit = ops.plan({"a": 1}, "=", "m", payload={"b": 2})
+    assert edit.new == {"b": 2}
+
+
+def test_bare_payload_is_an_absolute_set():
+    edit = ops.plan("old", "", "note", payload="new text")
+    assert edit.new == "new text"
+    assert edit.op == ops.OP_SET
+
+
+def test_bare_payload_onto_a_collection_is_still_refused():
+    """A block does not become a licence to overwrite a mapping; = is."""
+    with pytest.raises(ops.OpError, match="is a mapping"):
+        ops.plan({"a": 1}, "", "m", payload="text")
 
 
 def test_is_delta_distinguishes_numbers_from_dashed_items():

@@ -19,8 +19,12 @@ def test_spec_url_is_present_not_the_whole_grammar(capsys, run):
     run("--help-llm")
     out = capsys.readouterr().out
     assert help_llm.YAMLPATH_SPEC_URL in out
-    # The point is to link the specification, not reproduce it.
-    assert len(out.splitlines()) < 130
+    # The point is to link the specification, not reproduce it. The budget is a
+    # proxy for that, and every LLM caller pays it on every invocation, so it is
+    # raised only for genuinely new surface - never to make room for prose. 3.0.0
+    # took it from 130 to 160 for the script grammar: BLOCKS AND FILES, the
+    # heredoc form itself, and the --dry-run guidance, none of which 2.x had.
+    assert len(out.splitlines()) < 160
 
 
 def test_placeholders_are_all_substituted(run, capsys):

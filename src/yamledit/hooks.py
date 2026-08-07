@@ -90,8 +90,11 @@ def run(config, file_path, payload):
     environment = dict(os.environ)
     environment[ENV_HOOK] = "1"
     environment[ENV_FILE] = str(os.path.abspath(file_path))
+    # Reads are excluded: this variable names what changed, and a hook that
+    # rebuilds a rendered view would otherwise refresh on paths nothing touched.
     environment[ENV_PATHS] = "\n".join(
-        edit["path"] for edit in payload.get("edits", []))
+        record["path"] for record in payload.get("records", [])
+        if record["op"] != "read")
     environment[ENV_VERSION] = __version__
 
     result = {"command": command, "returncode": None, "timed_out": False,

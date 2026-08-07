@@ -6,10 +6,33 @@ import sys
 
 from yamledit import (
     __version__, config as config_mod, help_llm, hooks, ops, paths,
-    schema as schema_mod, yamlio,
+    schema as schema_mod, script as script_mod, yamlio,
 )
 
+#: Shown whenever a caller supplies operations the old way. Models trained on
+#: 2.x will reach for `yamledit f.yaml xp +1`; that must be corrected loudly
+#: rather than misparsed, which is the whole risk of removing the argv form.
+SCRIPT_FORM = """\
+operations are read from stdin, not from the command line. Use:
+
+    yamledit FILE [flags] <<'EOF'
+    PATH -> VALUE
+    EOF
+
+or --script FILE. Every line is `PATH -> VALUE`; `PATH -> ?` reads."""
+
 USAGE_EPILOG = """\
+Operations come from stdin, one per line, as `PATH -> VALUE`:
+
+    yamledit sheet.yaml <<'EOF'
+    hp.current -> -4
+    xp -> +1
+    EOF
+
+The quoted heredoc is what removes shell quoting from the problem: inside it
+nothing is expanded, so no value ever needs escaping. --script FILE reads the
+same text from a file, for callers without a POSIX shell.
+
 PATH accepts the full YAML Path grammar (dot or /slash notation):
 
     hp.current                     a key
@@ -25,112 +48,44 @@ PATH accepts the full YAML Path grammar (dot or /slash notation):
 
 VALUE rules:
 
-    +N / -N        against a number, adds or subtracts it (hp.current -4)
+    ?              read the value instead of writing it
+    +N / -N        against a number, adds or subtracts it (hp.current -> -4)
     +ITEM          against a list, appends
     -ITEM          against a list, removes the first equal element
     +{k: v}        inline flow YAML, for appending a short mapping
-    +@FILE / +@-   load a whole YAML document from a file or stdin and append
-                   it - use this for anything with multi-line prose
     =VALUE         clobber: replace the node outright, including a whole list
-                   or mapping. =[] , ={a: 1} , =@FILE all work. This is the
-                   only form allowed to overwrite a collection.
+                   or mapping. =[] , ={a: 1} all work. This is the only form
+                   allowed to overwrite a collection.
     !delete        remove the node entirely (to write the literal string,
                    clobber it: =!delete)
     anything else  absolute set, parsed as int/float/bool/null if it looks like
-                   one, otherwise a plain string
+                   one, otherwise a plain string. Spaces need no quoting.
 
-Several PATH VALUE pairs may be given in one invocation. The batch is atomic:
-if any edit fails, nothing is written.
+Blocks and files - the sigil picks the flavour, '<' picks the source:
+
+    @NAME  ... NAME    literal text, verbatim, until a line reading NAME
+    @@NAME ... NAME    the same, but parsed as a YAML document
+    @<FILE             literal text from a file
+    @@<FILE            a YAML document from a file
+
+All four combine with + - and = (gear -> +@@<item.yaml). '<' is the only thing
+that ever means "read a file".
+
+The batch is atomic: if any operation fails, nothing is written.
 
 Examples:
 
-    yamledit sheet.yaml hp.current -4 xp +1
-    yamledit sheet.yaml gear +torch gear -rations
-    yamledit gm.yaml session_log +@recap.yaml
-    yamledit sheet.yaml stats.*.score --get
-    yamledit sheet.yaml hp.current -4 --schema char.schema.json --json
+    yamledit sheet.yaml <<'EOF'
+    hp.current -> -4
+    xp -> +1
+    gear -> +torch
+    gear -> -rations
+    hp.current -> ?
+    notes -> @END
+    Anything at all: quotes, apostrophes, "colons", # hashes.
+    END
+    EOF
 """
-
-BOOLEAN_FLAGS = {
-    "-h", "--help", "--help-llm", "--version", "--get", "--json", "--dry-run",
-    "--create", "--all", "--delete",
-}
-VALUE_FLAGS = {"--schema", "--schema-mode"}
-
-
-def preprocess_argv(argv):
-    """Force every non-flag token to be treated as a positional argument.
-
-    argparse only accepts a leading-'-' positional when it looks like a negative
-    number, so `-rations` (a list removal) would be rejected as an unknown
-    option. The original tool special-cased a single trailing value; with batch
-    editing a dashed value can appear at any position, so instead we partition
-    the tokens ourselves and insert '--' before the positionals.
-    """
-    flags = []
-    positionals = []
-    index = 0
-    while index < len(argv):
-        token = argv[index]
-        if token == "--":
-            positionals.extend(argv[index + 1:])
-            break
-        if token in BOOLEAN_FLAGS:
-            flags.append(token)
-        elif token in VALUE_FLAGS:
-            flags.append(token)
-            if index + 1 < len(argv):
-                index += 1
-                flags.append(argv[index])
-        elif any(token.startswith(flag + "=") for flag in VALUE_FLAGS):
-            flags.append(token)
-        else:
-            positionals.append(token)
-        index += 1
-    return flags + ["--"] + positionals
-
-
-def option_like_paths(args):
-    """Report any PATH that is really a misplaced option.
-
-    Everything after an explicit `--` is positional, so `-- p v --schema S.yaml`
-    silently becomes two edits, the second creating a key named '--schema'. With
-    --create that exits 0, writes junk into the document, and skips the schema
-    check the caller asked for - three failures at once, none of them visible.
-
-    Only PATHs are inspected, never VALUEs: `--foo` is a legitimate value, being
-    the removal of the list item '-foo'.
-
-    Note callers do not need `--` in the first place - preprocess_argv routes a
-    dashed value to the positionals wherever it appears. That is worth saying in
-    the error, because reaching for `--` is what causes this.
-    """
-    checked = args.args if (args.get or args.delete) else args.args[0::2]
-    return [token for token in checked
-            if token in BOOLEAN_FLAGS or token in VALUE_FLAGS
-            or token.startswith("--")]
-
-
-def swallowed_value_flags(args):
-    """Report a guard flag that ended up as a VALUE and so never took effect.
-
-    option_like_paths() catches these at a PATH position; at a VALUE position
-    the pair count still looks right, and `--schema` silently validating nothing
-    is exactly the kind of quiet non-enforcement worth an error of its own.
-
-    Reported without consulting the parsed flag: --schema-mode's default is
-    truthy, so "did it take effect?" cannot be asked that way.
-
-    Long options only, and only ones we actually define. An unknown '--foo' stays
-    a value, because that is the removal of the list item '-foo'; and '-h' is
-    excluded for the same reason, being indistinguishable from removing 'h'.
-    A value literally equal to '--schema' or '--json' is not a real use.
-    """
-    if args.get or args.delete:
-        return []
-    known = BOOLEAN_FLAGS | VALUE_FLAGS
-    return [token for token in args.args[1::2]
-            if token in known and token.startswith("--")]
 
 
 def build_parser():
@@ -140,18 +95,17 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=USAGE_EPILOG)
     parser.add_argument("file", help="YAML file to read or edit")
-    parser.add_argument(
-        "args", nargs="*", metavar="PATH VALUE",
-        help="one or more PATH VALUE pairs, or bare PATHs with --get")
+    # Nothing else is positional. Anything that lands here is a caller using
+    # the removed 2.x form, and is reported as such rather than parsed.
+    parser.add_argument("legacy", nargs="*", help=argparse.SUPPRESS)
+    parser.add_argument("--script", metavar="FILE",
+                        help="read the operation script from FILE ('-' means "
+                             "stdin, which is also the default)")
     parser.add_argument("--help-llm", action="store_true", dest="help_llm",
                         help="print the dense full reference written for LLM "
                              "callers, then exit")
     parser.add_argument("--version", action="store_true",
                         help="print the version and exit")
-    parser.add_argument("--get", action="store_true",
-                        help="print current values instead of editing")
-    parser.add_argument("--delete", action="store_true",
-                        help="delete every node matched by the given bare PATHs")
     # default=None, not False: it lets apply_to() tell "not given" from
     # "given as false", so config never overrides an explicit flag.
     parser.add_argument("--json", action="store_true", default=None,
@@ -170,6 +124,11 @@ def build_parser():
     return parser
 
 
+#: Records name their operation explicitly; reads join the ops.OP_* set so a
+#: single stream can carry reads, writes and deletions in script order.
+OP_READ = "read"
+
+
 def fail(message, use_json):
     if use_json:
         json.dump({"ok": False, "error": message}, sys.stdout, indent=2)
@@ -179,97 +138,65 @@ def fail(message, use_json):
     return 1
 
 
-def run_get(args, processor):
-    """Print the value at each requested path, one result per line."""
-    results = []
-    for path in args.args:
-        if not paths.is_valid(path):
-            return fail("{!r} is not a valid YAML Path".format(path), args.json)
-        try:
-            matches = paths.resolve(processor, path, mustexist=True)
-        except paths.PathError as exc:
-            return fail("{}{}".format(exc, paths.whitespace_hint(path)),
-                        args.json)
-        if not matches:
-            return fail("{!r} does not exist in {}{}".format(
-                path, args.file, paths.whitespace_hint(path)), args.json)
-        for node in matches:
-            results.append({
-                "path": paths.describe(node, path),
-                "value": schema_mod.to_plain(paths.value_of(node)),
-            })
-
-    if args.json:
-        json.dump({"ok": True, "file": args.file, "results": results},
-                  sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-    else:
-        # A single match prints the bare value, so `--get` stays trivially
-        # consumable. Several matches would otherwise be an unlabelled column of
-        # numbers, so those get their resolved path.
-        label = len(results) > 1
-        for result in results:
-            if label:
-                print("{}: {}".format(result["path"], result["value"]))
-            else:
-                print(result["value"])
-    return 0
+def read_op(processor, op, file):
+    """Resolve one `PATH -> ?` into read records."""
+    try:
+        matches = paths.resolve(processor, op.path, mustexist=True)
+    except paths.PathError as exc:
+        raise paths.PathError("{}{}".format(exc, paths.whitespace_hint(op.path)))
+    if not matches:
+        raise paths.PathError("{!r} does not exist in {}{}".format(
+            op.path, file, paths.whitespace_hint(op.path)))
+    return [{
+        "op": OP_READ,
+        "path": paths.describe(node, op.path),
+        "value": schema_mod.to_plain(paths.value_of(node)),
+    } for node in matches]
 
 
-def apply_edits(args, processor):
-    """Apply every PATH VALUE pair in order, in memory. Returns edit records.
+def apply_ops(args, processor, operations):
+    """Run every operation in order, in memory. Returns the record stream.
 
-    Each pair is planned and committed before the next is planned, so an edit
-    always sees the results of the ones before it. Planning the whole batch up
-    front instead would make `xp +1 xp +1` produce 3 rather than 4, because both
-    deltas would be computed against the same starting value.
+    Each operation is planned and committed before the next is planned, so it
+    always sees the results of the ones before it. Planning the whole script up
+    front instead would make `xp -> +1` twice produce 1 rather than 2, because
+    both deltas would be computed against the same starting value. It is also
+    what lets a read placed after an edit report the edited value.
 
-    Committing as we go does not weaken the batch's atomicity: every change here
-    is to the in-memory document only, and the caller does not write the file
-    until the entire batch - and schema validation - has succeeded. A failure
-    part-way through simply means the mutated document is discarded unwritten.
+    Committing as we go does not weaken atomicity: every change here is to the
+    in-memory document only, and the caller does not write the file until the
+    whole script - and schema validation - has succeeded. A failure part-way
+    through simply means the mutated document is discarded unwritten.
     """
     records = []
-    pairs = list(zip(args.args[0::2], args.args[1::2]))
 
-    for path, raw_value in pairs:
-        if not paths.is_valid(path):
-            raise paths.PathError("{!r} is not a valid YAML Path".format(path))
+    for op in operations:
+        if not paths.is_valid(op.path):
+            raise paths.PathError(
+                "line {}: {!r} is not a valid YAML Path".format(
+                    op.line, op.path))
 
+        if op.kind == script_mod.READ:
+            records.extend(read_op(processor, op, args.file))
+            continue
+
+        raw_value = op.value
         try:
             matches = paths.resolve_for_write(
-                processor, path, allow_multi=args.edit_all)
+                processor, op.path, allow_multi=args.edit_all)
         except paths.PathError:
             if not args.create:
                 raise
-            # Creation is an absolute set only: there is no current value for a
-            # delta to add to, and no list for +ITEM/-ITEM to act on.
-            if ops.is_delta(raw_value) or raw_value[:1] in "+-":
-                raise paths.PathError(
-                    "{!r} does not exist; --create can only set an absolute "
-                    "value, not apply {!r}".format(path, raw_value))
-            value = ops.parse_item(ops.strip_clobber(raw_value))
-            if isinstance(value, (dict, list)):
-                # set_value() stringifies a collection into a quoted scalar, so
-                # the structure has to be assigned into the ruamel parent the
-                # same way Edit.commit does. Creating the key as null first is
-                # what gives us a parent and parentref to assign through.
-                processor.set_value(path, None)
-                node = paths.resolve_for_write(processor, path)[0]
-                node.parent[node.parentref] = value
-            else:
-                processor.set_value(path, value)
-            records.append({
-                "op": ops.OP_CREATE, "path": path, "old": None, "new": value,
-                "warning": None})
+            records.append(create(args, processor, op))
             continue
 
         if raw_value == ops.DELETE_SENTINEL:
-            records.extend(delete_matches(processor, matches, path))
+            records.extend(delete_matches(processor, matches, op.path))
             continue
 
         for node in matches:
-            edit = ops.plan(node.node, raw_value, paths.describe(node, path))
+            edit = ops.plan(node.node, raw_value,
+                            paths.describe(node, op.path), op.payload)
             edit.commit(node)
             records.append({
                 "op": edit.op,
@@ -280,6 +207,43 @@ def apply_edits(args, processor):
             })
 
     return records
+
+
+def create(args, processor, op):
+    """--create: set a path that does not exist yet.
+
+    Creation is an absolute set only: there is no current value for a delta to
+    add to, and no list for +ITEM/-ITEM to act on. A block or file payload is
+    fine, since it carries a whole value rather than an adjustment to one.
+    """
+    raw_value = op.value
+    if op.payload is None:
+        if ops.is_delta(raw_value) or raw_value[:1] in "+-":
+            raise paths.PathError(
+                "line {}: {!r} does not exist; --create can only set an "
+                "absolute value, not apply {!r}".format(
+                    op.line, op.path, raw_value))
+        value = ops.parse_item(ops.strip_clobber(raw_value))
+    else:
+        if raw_value in ("+", "-"):
+            raise paths.PathError(
+                "line {}: {!r} does not exist; --create cannot append to or "
+                "remove from a list that is not there".format(
+                    op.line, op.path))
+        value = op.payload
+
+    if isinstance(value, (dict, list)):
+        # set_value() stringifies a collection into a quoted scalar, so the
+        # structure has to be assigned into the ruamel parent the same way
+        # Edit.commit does. Creating the key as null first is what gives us a
+        # parent and parentref to assign through.
+        processor.set_value(op.path, None)
+        node = paths.resolve_for_write(processor, op.path)[0]
+        node.parent[node.parentref] = value
+    else:
+        processor.set_value(op.path, value)
+    return {"op": ops.OP_CREATE, "path": op.path, "old": None, "new": value,
+            "warning": None}
 
 
 def delete_matches(processor, matches, path):
@@ -295,23 +259,6 @@ def delete_matches(processor, matches, path):
     return records
 
 
-def run_delete(args, data, processor):
-    """--delete: remove every node matched by the given bare paths."""
-    records = []
-    try:
-        for path in args.args:
-            if not paths.is_valid(path):
-                raise paths.PathError(
-                    "{!r} is not a valid YAML Path".format(path))
-            matches = paths.resolve_for_write(
-                processor, path, allow_multi=args.edit_all)
-            records.extend(delete_matches(processor, matches, path))
-    except (paths.PathError, ops.OpError) as exc:
-        return fail("{} (nothing was written)".format(exc), args.json)
-
-    return finalize(args, data, records)
-
-
 def payload(results, args):
     """Build the JSON object.
 
@@ -323,7 +270,7 @@ def payload(results, args):
         "ok": True,
         "file": args.file,
         "dry_run": bool(args.dry_run),
-        "edits": results["edits"],
+        "records": results["records"],
     }
     if results.get("schema_violations"):
         body["schema_violations"] = results["schema_violations"]
@@ -339,41 +286,49 @@ def report(results, args):
         sys.stdout.write("\n")
         return
 
+    records = results["records"]
+    # A script that did nothing but read one node prints the bare value, so the
+    # single-read case stays trivially consumable from a shell. Anything else is
+    # labelled: an unlabelled column of numbers, or a value sitting among edit
+    # lines, tells the reader nothing about which path it came from.
+    if len(records) == 1 and records[0]["op"] == OP_READ:
+        print(records[0]["value"])
+        return
+
     prefix = "[dry-run] " if args.dry_run else ""
-    for edit in results["edits"]:
-        shown = "(deleted)" if edit["op"] == ops.OP_DELETE else edit["new"]
+    for record in records:
+        if record["op"] == OP_READ:
+            print("{}: {}".format(record["path"], record["value"]))
+            continue
+        shown = "(deleted)" if record["op"] == ops.OP_DELETE else record["new"]
         print("{}{}: {}  {} -> {}".format(
-            prefix, args.file, edit["path"], edit["old"], shown))
-        if edit["warning"]:
-            print("WARNING: {}".format(edit["warning"]))
+            prefix, args.file, record["path"], record["old"], shown))
+        if record["warning"]:
+            print("WARNING: {}".format(record["warning"]))
     for violation in results["schema_violations"]:
         print("WARNING: schema: {}".format(violation), file=sys.stderr)
 
 
-def run_edit(args, data, processor):
-    if len(args.args) % 2 != 0:
-        return fail(
-            "expected PATH VALUE pairs, got {} argument(s) after the filename "
-            "(use --get to just read)".format(len(args.args)), args.json)
-
+def run_script(args, data, processor, operations):
     # Everything below mutates the in-memory document only. The file is not
-    # written until the whole batch, and any schema check, has succeeded - so
+    # written until the whole script, and any schema check, has succeeded - so
     # any failure here leaves the file exactly as it was.
     try:
-        edits = apply_edits(args, processor)
+        records = apply_ops(args, processor, operations)
     except (paths.PathError, ops.OpError) as exc:
         return fail("{} (nothing was written)".format(exc), args.json)
     except Exception as exc:  # noqa: BLE001 - any failure must abort the batch
         return fail("{} (nothing was written)".format(exc), args.json)
 
-    return finalize(args, data, edits)
+    return finalize(args, data, records)
 
 
-def finalize(args, data, edits):
+def finalize(args, data, records):
     """Validate the edited document, write it, then fire any hook.
 
-    Shared by edit and delete. The hook runs last and only if the write actually
-    happened, so it never sees a document that was rolled back.
+    The hook runs last and only if the write actually happened, so it never sees
+    a document that was rolled back. A read-only script writes nothing at all,
+    so it also fires no hook: there is no new state for one to react to.
     """
     violations = []
     if args.schema:
@@ -387,9 +342,9 @@ def finalize(args, data, edits):
                 "schema validation failed: {} (nothing was written)".format(
                     "; ".join(violations)), args.json)
 
-    results = {"edits": edits, "schema_violations": violations}
+    results = {"records": records, "schema_violations": violations}
 
-    if args.dry_run:
+    if args.dry_run or all(r["op"] == OP_READ for r in records):
         report(results, args)
         return 0
 
@@ -409,8 +364,28 @@ def finalize(args, data, edits):
     return 0
 
 
+def use_utf8_output():
+    """Force stdout and stderr to UTF-8, whatever the platform locale says.
+
+    Both default to the locale encoding, which is cp1252 on Windows, and
+    printing a value it cannot represent - CJK, an emoji - raised
+    UnicodeEncodeError *after* the file had already been written. The caller saw
+    a traceback and exit 1 for an edit that had in fact landed, and would retry
+    it. That is the same reasoning as the hook rule: once the write is on disk,
+    nothing downstream may report failure.
+
+    Skipped silently for streams without reconfigure(), as under pytest capture.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    use_utf8_output()
 
     # Handled before parsing because FILE is a required positional, and these
     # flags have to be callable with nothing else.
@@ -421,7 +396,17 @@ def main(argv=None):
         print("yamledit {}".format(__version__))
         return 0
 
-    args = build_parser().parse_args(preprocess_argv(argv))
+    # Also before parsing: argparse would reject these as unknown options and
+    # exit 2 with a message that says nothing about where they went. Their work
+    # moved into the script grammar, so the error has to say so.
+    for gone, replacement in (("--get", "`PATH -> ?`"),
+                              ("--delete", "`PATH -> !delete`")):
+        if gone in argv:
+            print("ERROR: {} was removed; use {} in the script. {}".format(
+                gone, replacement, SCRIPT_FORM), file=sys.stderr)
+            return 1
+
+    args = build_parser().parse_args(argv)
 
     try:
         args.config = config_mod.load()
@@ -435,40 +420,49 @@ def main(argv=None):
         print(config_mod.describe(args.config), file=sys.stderr)
     config_mod.apply_to(args, args.config)
 
-    if not args.args:
-        return fail("no PATH given", args.json)
+    if args.legacy:
+        return fail("{} (nothing was written)".format(SCRIPT_FORM), args.json)
 
-    misplaced = option_like_paths(args)
-    if misplaced:
-        return fail(
-            "{} looks like an option, not a path. Options must come before "
-            "'--'; everything after it is positional. You almost certainly do "
-            "not need '--' at all - a value starting with '-' is handled "
-            "anywhere on the line (nothing was written)".format(
-                ", ".join(repr(token) for token in misplaced)), args.json)
+    try:
+        text = read_script(args)
+    except OSError as exc:
+        return fail("could not read script: {}".format(exc), args.json)
 
-    swallowed = swallowed_value_flags(args)
-    if swallowed:
-        return fail(
-            "{} was passed as a value, so it never took effect - it would have "
-            "been stored as text and silently ignored. Move it before '--', "
-            "or drop the '--' entirely (nothing was written)".format(
-                ", ".join(repr(token) for token in swallowed)), args.json)
+    try:
+        operations = script_mod.parse(text)
+    except script_mod.ScriptError as exc:
+        return fail("{} (nothing was written)".format(exc), args.json)
 
     try:
         data = yamlio.load(args.file)
     except OSError as exc:
         return fail("could not read {}: {}".format(args.file, exc), args.json)
 
-    processor = paths.build_processor(data)
+    return run_script(args, data, paths.build_processor(data), operations)
 
-    if args.get and args.delete:
-        return fail("--get and --delete are mutually exclusive", args.json)
-    if args.get:
-        return run_get(args, processor)
-    if args.delete:
-        return run_delete(args, data, processor)
-    return run_edit(args, data, processor)
+
+def read_script(args):
+    """Fetch the script text from --script FILE or from stdin.
+
+    A TTY on stdin means the caller supplied no script at all; reading it would
+    hang waiting for input that is not coming, so it is refused with the usage
+    form instead.
+    """
+    if args.script and args.script != "-":
+        with open(args.script, "r", encoding="utf-8") as handle:
+            return handle.read()
+    if sys.stdin.isatty():
+        raise OSError("stdin is a terminal. {}".format(SCRIPT_FORM))
+    # Decode UTF-8 explicitly rather than trusting sys.stdin: its encoding is
+    # the platform locale, which is cp1252 on Windows, and that silently turns
+    # an em-dash into 'â€”'. Prose full of em-dashes and smart quotes is exactly
+    # what this interface exists to carry, so the locale must not get a vote.
+    # `buffer` is absent when stdin has been replaced by a text object, as tests
+    # do, in which case decoding has already happened.
+    raw = getattr(sys.stdin, "buffer", None)
+    if raw is None:
+        return sys.stdin.read()
+    return raw.read().decode("utf-8")
 
 
 if __name__ == "__main__":

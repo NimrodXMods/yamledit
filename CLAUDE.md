@@ -39,7 +39,13 @@ Five modules under `src/yamledit/`, each with one job:
   makes `--dry-run` truthful and lets a batch abort before anything has changed.
 - **`yamlio.py`** — round-trip load/save.
 - **`schema.py`** — optional post-edit JSON Schema validation.
-- **`cli.py`** — argparse, the batch driver, and output formatting.
+- **`script.py`** — the script grammar. Operations arrive on stdin (or `--script FILE`), one
+  per line as `PATH -> VALUE`, because argv could not carry them safely: a value had to
+  survive shell quoting *and* the value grammar *and* YAML escaping simultaneously, and prose
+  with an apostrophe or an em-dash lost that fight. Inside a quoted heredoc the shell expands
+  nothing, so there is one grammar and no escaping anywhere. Parsing is pure — text in,
+  operations out — with file reads isolated to `_read_file()`.
+- **`cli.py`** — argparse, the script driver, and output formatting.
 - **`config.py`** — the optional config file. Note `artifact_directory()`: locating "next to the
   script" is genuinely awkward, because inside the `.pyz` `__file__` is
   `.../yamledit.pyz/yamledit/config.py` (the archive is a path *component*, not a directory), and in
@@ -75,24 +81,50 @@ Five modules under `src/yamledit/`, each with one job:
   reaches the staged tree, and ships `.py` sources rather than `.pyc` (bytecode is pinned to one
   interpreter's magic number). This is also why `jsonschema` and `pydantic` are disqualified as
   dependencies — both pull compiled Rust wheels. `fastjsonschema` is pure Python with zero deps.
-- **`preprocess_argv` partitions argv by hand** and inserts `--`, because argparse rejects a
-  leading-`-` positional like `-rations` as an unknown option. Its `BOOLEAN_FLAGS`/`VALUE_FLAGS`
-  sets must be updated whenever a CLI option is added, or that option will be parsed as a path.
+- **The block/file sigils are two orthogonal axes**, and the rule is exceptionless: one `@` is
+  literal text, two is a parsed YAML document, and `<` is the *only* thing that ever means
+  "read a file". That is why `+@notes.yaml` opens a block delimited by the line `notes.yaml`
+  rather than reading a file — resolving it by guessing at the dot was the alternative, and
+  guessing is what this tool exists not to do. 2.x's bare `+@FILE` and `+@-` are gone with it.
+- **Payloads bypass parsing, not guards.** A block or file resolves in `script.py` and reaches
+  `ops.plan()` as `payload`, with `value` holding only the operator. It short-circuits
+  `parse_item()` — that is what lets a value contain newlines, quotes and arrows — but every
+  refusal still applies: arriving as prose does not license overwriting a mapping without `=`.
+- **`""[:1] in "{["` is True.** Empty string is a substring of everything, so the emptiness
+  check in `plan()`'s mapping branch is load-bearing once payloads make an empty `raw_value`
+  reachable.
+- **Never trust the platform locale for I/O.** `sys.stdin`, `sys.stdout` and `sys.stderr` all
+  default to it — cp1252 on Windows — and the script interface exists to carry exactly the
+  prose that breaks: em-dashes, smart quotes, CJK. Two distinct bugs came from this, both
+  found end-to-end rather than in-process (a monkeypatched `StringIO` cannot reproduce
+  either). On input, an em-dash silently became `â€”`; `read_script()` decodes
+  `sys.stdin.buffer` as UTF-8 to fix it. On output, an unencodable character raised
+  `UnicodeEncodeError` *after the write had landed*, so the caller saw exit 1 for a successful
+  edit and would retry it — the same corruption the hook rule guards against, arriving by a
+  different route. `use_utf8_output()` reconfigures both streams before anything else runs.
+- **Argv carries no operations at all.** Anything positional after `FILE` is a caller using the
+  2.x form; it is reported with the heredoc form rather than parsed. `--get` and `--delete` are
+  intercepted before argparse for the same reason — argparse would exit 2 with a message that
+  says nothing about where they went.
 
 ### Ordering rules that matter
 
 - The value dispatch in `ops.plan()` is order-sensitive: `=VALUE` → clobber (checked first, so it
-  can bypass the collection guards); else list target → `+ITEM`/`-ITEM` only; else signed-number →
-  delta arithmetic; else absolute set. A bare `{...}`/`[...]` against a mapping is refused, because
-  the absolute-set branch would store it as a string that merely looks like a mapping — that was a
-  real bug, not a hypothetical.
-- Deletion has two entry points that must stay in sync: the `--delete` flag (bare paths, via
-  `run_delete`) and the `!delete` sentinel value inside a normal batch. Both funnel through
-  `cli.delete_matches()`, so guards and reporting are shared.
-- In `cli.run_edit()`, planning happens before any mutation, mutation happens only in memory, and
-  the file is written last. Schema validation sits between mutation and write. Any failure at any
-  stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the file
-  is byte-identical.
+  can bypass the collection guards); else list target → `+ITEM`/`-ITEM` only; else payload →
+  absolute set; else signed-number → delta arithmetic; else absolute set. A bare `{...}`/`[...]`
+  against a mapping is refused, because the absolute-set branch would store it as a string that
+  merely looks like a mapping — that was a real bug, not a hypothetical.
+- The whole script is parsed before any of it is applied, so a malformed line on line 9 means
+  line 1 never ran. Errors carry their line number for the same reason.
+- In `cli.apply_ops()`, each operation is planned and committed before the next is planned, so
+  a later line sees an earlier line's result — that is what makes `xp -> +1` twice add 2, and
+  what lets a `?` after an edit report the edited value. Mutation is in-memory only; schema
+  validation sits between mutation and write; the file is written last. Any failure at any
+  stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the
+  file is byte-identical.
+- A read-only script writes nothing and therefore fires no hook, and `YAMLEDIT_PATHS` excludes
+  reads: it names what changed, and a hook rebuilding a rendered view must not refresh on paths
+  nothing touched.
 
 ## The CLI surface is a budget
 
@@ -135,6 +167,12 @@ breaking it from here does require a major.
 
 `2.0.0` is the rewrite of the original single-file script; that rewrite broke compatibility
 (new flags, `=` clobber syntax, YAML Path grammar), hence the major.
+
+`3.0.0` moved operations from argv to a stdin script, and spent one major on every break at
+once: the argv form removed, `--get`/`--delete`/`+@FILE`/`+@-` removed, and the JSON `edits`
+and `results` arrays replaced by a single `records` array. Bundling them was deliberate — the
+output-shape change alone would have forced a major later, so taking it here cost nothing
+extra.
 
 Note the compatibility surface is unusually wide here: LLM callers depend on the flags, the
 `FILE: PATH  OLD -> NEW` line format, the JSON keys, and the exit codes. Changing any of those
