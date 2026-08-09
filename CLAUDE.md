@@ -200,6 +200,8 @@ Assume the reader is an **LLM mid-session with drifted context**, not a human
 who will scroll back through `--help-llm`. Every error should name the failure
 *and* re-prime the syntax that usually fixes it (short example forms, same
 spelling as `--help-llm`). A bare "invalid path" that forces another guess is
-itself a bug in the error text. Pattern already used: unquoted-search space
-hint; keyless scalar-search → `list[.%"mid"]` / `list[.="exact"]`. New refusals
-must meet this bar; older messages may be audited later.
+itself a bug in the error text. Patterns: unquoted-search space hint; keyless
+scalar-search → `list[.%"mid"]`; `--create` + append → `=[item]`; missing read
+→ “reads cannot create”; missing list remove → `path -> ?` then exact `-ITEM`.
+Script/ops/path user errors were audited (issue #8); keep new refusals at that
+bar. I/O and raw OS errors stay minimal by design.

@@ -19,13 +19,13 @@ def test_delta_adds_to_current_value():
 
 
 def test_delta_on_non_numeric_is_refused():
-    with pytest.raises(ops.OpError, match="not numeric"):
+    with pytest.raises(ops.OpError, match=r"not numeric.*absolute set"):
         ops.plan("", "-4", "name")
 
 
 def test_delta_on_bool_is_refused():
     """bool is an int subclass; arithmetic on it is a mistake, not a feature."""
-    with pytest.raises(ops.OpError, match="not numeric"):
+    with pytest.raises(ops.OpError, match=r"not numeric.*\+N/-N"):
         ops.plan(True, "-1", "flag")
 
 
@@ -72,12 +72,16 @@ def test_list_append_and_remove():
 
 
 def test_removing_absent_item_is_refused():
-    with pytest.raises(ops.OpError, match="nothing removed"):
+    with pytest.raises(ops.OpError) as raised:
         ops.plan(["rope"], "-torch", "gear")
+    message = str(raised.value)
+    assert "nothing removed" in message
+    assert "-> ?" in message
+    assert "-exactitem" in message
 
 
 def test_empty_item_is_refused():
-    with pytest.raises(ops.OpError, match="no item given"):
+    with pytest.raises(ops.OpError, match=r"no item given.*\+torch"):
         ops.plan(["rope"], "+", "gear")
 
 

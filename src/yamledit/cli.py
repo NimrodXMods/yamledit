@@ -142,11 +142,19 @@ def read_op(processor, op, file):
     """Resolve one `PATH -> ?` into read records."""
     try:
         matches = paths.resolve(processor, op.path, mustexist=True)
-    except paths.PathError as exc:
-        raise paths.PathError("{}{}".format(exc, paths.whitespace_hint(op.path)))
+    except paths.PathError:
+        # yamlpath's raw "does not match any nodes" text is not actionable for
+        # an LLM; normalize to the same shape as write-misses, with a read-specific
+        # re-prime (reads never create).
+        raise paths.PathError(
+            "{!r} does not exist in {}{} (reads cannot create; check the path, "
+            "or write first with --create: {} -> =VALUE)".format(
+                op.path, file, paths.whitespace_hint(op.path), op.path))
     if not matches:
-        raise paths.PathError("{!r} does not exist in {}{}".format(
-            op.path, file, paths.whitespace_hint(op.path)))
+        raise paths.PathError(
+            "{!r} does not exist in {}{} (reads cannot create; check the path, "
+            "or write first with --create: {} -> =VALUE)".format(
+                op.path, file, paths.whitespace_hint(op.path), op.path))
     return [{
         "op": OP_READ,
         "path": paths.describe(node, op.path),
@@ -341,8 +349,9 @@ def finalize(args, data, records):
         violations = schema_mod.validate(validator, data)
         if violations and args.schema_mode == "error":
             return fail(
-                "schema validation failed: {} (nothing was written)".format(
-                    "; ".join(violations)), args.json)
+                "schema validation failed: {} (fix the document, or "
+                "--schema-mode warn to write anyway; nothing was written)"
+                .format("; ".join(violations)), args.json)
 
     results = {"records": records, "schema_violations": violations}
 

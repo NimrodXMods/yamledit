@@ -217,8 +217,12 @@ def test_scalar_list_self_search_replace_and_delete(character, run):
     assert load(character)["gear"] == ["courtyard resolved", "river noise"]
 
 
-def test_reading_a_missing_path_is_refused(character, run):
+def test_reading_a_missing_path_is_refused(character, run, capsys):
     assert run(character, script="nope.nope -> ?\n") == 1
+    err = capsys.readouterr().err
+    assert "does not exist" in err
+    assert "reads cannot create" in err
+    assert "--create" in err
 
 
 # --- atomicity and guards ------------------------------------------------
@@ -230,7 +234,7 @@ def test_batch_is_atomic(character, run):
     assert character.read_bytes() == before
 
 
-def test_schema_failure_leaves_file_untouched(character, run, tmp_path):
+def test_schema_failure_leaves_file_untouched(character, run, tmp_path, capsys):
     schema = tmp_path / "s.json"
     schema.write_text(json.dumps({
         "type": "object",
@@ -244,6 +248,9 @@ def test_schema_failure_leaves_file_untouched(character, run, tmp_path):
     assert run(character, "--create", "--schema", schema,
                script="hp.currnet -> 5\n") == 1
     assert character.read_bytes() == before
+    err = capsys.readouterr().err
+    assert "schema validation failed" in err
+    assert "--schema-mode warn" in err
 
 
 def test_dry_run_writes_nothing(character, run, capsys):

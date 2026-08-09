@@ -86,17 +86,17 @@ def test_a_line_without_a_separator_is_refused():
 
 
 def test_an_empty_path_is_refused():
-    with pytest.raises(script.ScriptError, match="line 1"):
+    with pytest.raises(script.ScriptError, match=r"line 1.*PATH -> VALUE"):
         parse(" -> +1\n")
 
 
 def test_an_empty_value_is_refused():
-    with pytest.raises(script.ScriptError, match="line 1"):
+    with pytest.raises(script.ScriptError, match=r"line 1.*path -> \?"):
         parse("xp ->\n")
 
 
 def test_an_empty_script_is_refused():
-    with pytest.raises(script.ScriptError, match="empty"):
+    with pytest.raises(script.ScriptError, match=r"empty.*PATH -> VALUE"):
         parse("\n# nothing here\n")
 
 
@@ -142,7 +142,7 @@ def test_a_block_terminator_must_match_the_whole_line():
 
 
 def test_an_unterminated_block_is_refused():
-    with pytest.raises(script.ScriptError, match="END"):
+    with pytest.raises(script.ScriptError, match=r"END.*exactly the delimiter"):
         parse("note -> +@END\nbody\n")
 
 

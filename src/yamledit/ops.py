@@ -53,7 +53,9 @@ class Edit:
             return
         parent = node_coords.parent
         if parent is None:
-            raise OpError("cannot assign to the document root")
+            raise OpError(
+                "cannot assign to the document root; edit a key path "
+                "(e.g. field -> value), not the whole document")
         parent[node_coords.parentref] = self.new
 
 
@@ -175,7 +177,9 @@ def plan(old_value, raw_value, path_label, payload=None):
         if not _is_number(old_value):
             raise OpError(
                 "{!r} is not numeric (current value: {!r}), can't apply a "
-                "delta".format(path_label, old_value))
+                "delta; use {} -> VALUE for an absolute set (deltas are "
+                "+N/-N on numbers only)".format(
+                    path_label, old_value, path_label))
         delta = (float(raw_value)
                  if ("." in raw_value or "e" in raw_value.lower())
                  else int(raw_value))
@@ -208,7 +212,8 @@ def _plan_list_op(old_value, raw_value, path_label, payload=None):
     else:
         if not item_raw:
             raise OpError(
-                "no item given after {!r} for list append/remove".format(op))
+                "no item given after {!r} for list append/remove; "
+                "e.g. gear -> +torch or gear -> -rations".format(op))
         item = parse_item(item_raw)
     before = list(old_value)
 
@@ -223,8 +228,10 @@ def _plan_list_op(old_value, raw_value, path_label, payload=None):
     else:
         if item not in old_value:
             raise OpError(
-                "{!r} not found in {!r}, nothing removed".format(
-                    item, path_label))
+                "{!r} not found in {!r}, nothing removed; "
+                "{} -> ? to list items, or {} -> -exactitem "
+                "(must match the full value)".format(
+                    item, path_label, path_label, path_label))
         after = list(before)
         after.remove(item)
         edit_op = OP_REMOVE
