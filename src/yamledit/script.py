@@ -92,7 +92,10 @@ def parse(text):
         operations.append(Op(path, operator, WRITE, number, payload))
 
     if not operations:
-        return _fail(None, "the script is empty - nothing to do")
+        return _fail(
+            None,
+            "the script is empty - nothing to do; send PATH -> VALUE lines on "
+            "stdin (or --script FILE); reads are path -> ?")
     return operations
 
 
@@ -102,7 +105,11 @@ def _split(stripped, number):
     if not found:
         # A line ending in the separator has no trailing space to match on.
         if stripped.endswith(" " + SEPARATOR):
-            return _fail(number, "no value after {!r}".format(SEPARATOR))
+            return _fail(
+                number,
+                "no value after {!r}; expected PATH {} VALUE "
+                "(reads: path {} ?)".format(
+                    SEPARATOR, SEPARATOR, SEPARATOR))
         return _fail(
             number,
             "no {!r} separator. Every line is `PATH {} VALUE`".format(
@@ -110,9 +117,17 @@ def _split(stripped, number):
 
     path, value = head.strip(), tail.strip()
     if not path:
-        return _fail(number, "no path before {!r}".format(SEPARATOR))
+        return _fail(
+            number,
+            "no path before {!r}; expected PATH {} VALUE "
+            "(reads: path {} ?)".format(
+                SEPARATOR, SEPARATOR, SEPARATOR))
     if not value:
-        return _fail(number, "no value after {!r}".format(SEPARATOR))
+        return _fail(
+            number,
+            "no value after {!r}; expected PATH {} VALUE "
+            "(reads: path {} ?)".format(
+                SEPARATOR, SEPARATOR, SEPARATOR))
     return path, value
 
 
@@ -130,8 +145,8 @@ def _consume_block(lines, index, delimiter, number):
         index += 1
     return _fail(
         number,
-        "block opened here was never closed - no line reading {!r}".format(
-            delimiter))
+        "block opened here was never closed - no line reading {!r}; "
+        "close with a line that is exactly the delimiter".format(delimiter))
 
 
 def _read_file(name, number):

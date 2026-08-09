@@ -199,11 +199,16 @@ Examples of the pattern already in the tree:
 - Unquoted search with spaces → hint to quote inside the path (`[name="two words"]`).
 - Keyless scalar search (`list[^"…"]`) → hint to use `'.'` as the attribute
   (`list[.%"mid"]`, `list[.="exact"]`, …).
+- `--create` + `+ITEM` on a missing path → absolute set (`path -> =[item]`).
+- Missing read (`path -> ?`) → “reads cannot create”; check path or write with
+  `--create`.
+- `-ITEM` not in list → `path -> ?` then exact `path -> -exactitem`.
 
 When adding or changing a refusal, ask: *if the model only had this one line of
 stderr, could it correct the next attempt without re-reading `--help-llm`?*
-If not, extend the message. A later pass may audit older errors for the same
-bar; new work must meet it.
+If not, extend the message. User-facing script/ops/path errors were audited for
+this bar (issue #8); keep new refusals at the same standard. I/O and raw OS
+errors stay minimal by design.
 
 ## When changing X, also touch Y
 
