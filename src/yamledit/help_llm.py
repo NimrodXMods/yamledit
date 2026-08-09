@@ -54,7 +54,11 @@ PATH SYNTAX (subset shown; full spec: {spec_url})
   list[0]  list[-1]  index, negatives ok
   parent.*           every immediate child
   **.key             deep traversal at any depth
-  [key=value]        search; ops = ^ $ % < > <= >= =~ ; negate [!key=value]
+  [key=value]        search a list of maps by field; ops = ^ $ % < > <= >= =~
+                     negate [!key=value]
+  [.=v] [.^"p"] [.$"s"] [.%"mid"] [.=~"re"]
+                     same ops on a list of *scalars* ('.' = the item itself).
+                     Setting that path replaces the item; !delete removes it.
   [key="two words"]  a search value containing spaces MUST be quoted inside
                      the path, as shown. Unquoted it ends at the first space
                      and matches nothing. This is the path grammar, not the
@@ -151,7 +155,8 @@ EXAMPLES
   yamledit c.yaml <<'EOF'
   hp.current -> -4                       reads and writes, one call, in order
   gear -> +torch
-  open_threads -> -Some thread           a leading '-' needs no escaping
+  open_threads -> -Some thread           exact full-string remove (leading - ok)
+  open_threads[.%"courtyard"] -> updated # scalar list: partial match, replace
   notes -> !delete
   name -> The Hollow Cabal               spaces need no quotes
   hp.current -> ?                        prints `hp.current: 16`

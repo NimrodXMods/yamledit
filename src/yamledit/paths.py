@@ -127,8 +127,43 @@ def describe(node_coords, fallback):
 
 def is_valid(path):
     """Report whether a string parses as a YAML Path at all."""
+    return invalid_path_reason(path) is None
+
+
+def invalid_path_reason(path):
+    """Explain why `path` fails to parse, or return None if it is valid.
+
+    Callers (especially LLM agents mid-session) often hit parse errors after
+    context has drifted away from the path grammar. The message therefore
+    includes yamlpath's own detail *and* re-primes the syntax that usually
+    fixes the mistake, rather than only saying "not a valid YAML Path".
+    """
     try:
         len(YAMLPath(path))
-        return True
-    except YAMLPathException:
-        return False
+    except YAMLPathException as exc:
+        return _format_invalid_path(path, exc)
+    return None
+
+
+def _format_invalid_path(path, exc):
+    detail = str(exc).strip().rstrip(".")
+    message = "{!r} is not a valid YAML Path ({})".format(path, detail)
+    hint = _invalid_path_hint(detail)
+    if hint:
+        message = "{}{}".format(message, hint)
+    return message
+
+
+def _invalid_path_hint(detail):
+    """Re-prime syntax for common parse failures. Returns '' when none fits."""
+    # Keyless search like list[^"foo"] or list[="x"] - agents invent this when
+    # they only remember [key=value] and try to match a scalar list item.
+    if "missing search operand" in detail.lower():
+        return (
+            "; to match a scalar list item by its own value use '.' as the "
+            "attribute: list[.%\"mid\"], list[.=\"exact\"], list[.^\"prefix\"], "
+            "list[.$\"suffix\"], list[.=~\"re\"]; for a list of maps use "
+            "[key=value]"
+        )
+
+    return ""
