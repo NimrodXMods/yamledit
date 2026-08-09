@@ -42,6 +42,14 @@ def test_later_edit_sees_earlier_list_change(character, run, capsys):
     assert "['torch', 'rope'] -> ['rope']" in capsys.readouterr().out
 
 
+def test_script_file_with_utf8_bom_is_accepted(character, run, tmp_path):
+    """Issue #13: BOM must not become part of the first path."""
+    source = tmp_path / "ops.txt"
+    source.write_bytes("\ufeffxp -> +3\n".encode("utf-8"))
+    assert run(character, "--script", source) == 0
+    assert load(character)["xp"] == 3
+
+
 def test_script_from_a_file(character, run, tmp_path):
     """--script is the door for callers with no usable heredoc."""
     source = tmp_path / "edits.yamledit"
@@ -266,6 +274,19 @@ def test_multi_match_write_needs_all_flag(character, run):
     assert load(character)["stats"]["cha"]["score"] == 12
 
 
+def test_create_does_not_bypass_multi_match_guard(character, run, capsys):
+    """Issue #10: --create must not treat multi-match as a create target."""
+    before = character.read_bytes()
+    assert run(character, "--create", script="stats.*.score -> 12\n") == 1
+    assert character.read_bytes() == before
+    err = capsys.readouterr().err
+    assert "matches" in err
+    assert "--all" in err
+    assert run(character, "--create", "--all",
+               script="stats.*.score -> 12\n") == 0
+    assert load(character)["stats"]["str"]["score"] == 12
+
+
 def test_zero_warning_is_reported(character, run, capsys):
     assert run(character, script="hp.current -> -4\n") == 0
     assert "WARNING" in capsys.readouterr().out
@@ -421,6 +442,23 @@ def test_create_refuses_append_and_reprimes_absolute_set(character, run, capsys)
 def test_create_writes_a_block(character, run):
     assert run(character, "--create", script="backstory -> @END\nOnce.\nEND\n") == 0
     assert load(character)["backstory"] == "Once."
+
+
+def test_create_refuses_bare_delete_on_missing_path(character, run, capsys):
+    """Issue #11: !delete on a missing path must not store the string '!delete'."""
+    before = character.read_bytes()
+    assert run(character, "--create", script="newkey -> !delete\n") == 1
+    assert character.read_bytes() == before
+    err = capsys.readouterr().err
+    assert "!delete" in err
+    assert "=!delete" in err
+    assert "newkey" not in load(character)
+
+
+def test_create_can_still_store_literal_delete_string(character, run):
+    """=!delete remains the documented way to write the literal string."""
+    assert run(character, "--create", script="tag -> =!delete\n") == 0
+    assert load(character)["tag"] == "!delete"
 
 
 # --- deletion ------------------------------------------------------------
