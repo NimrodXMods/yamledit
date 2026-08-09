@@ -60,8 +60,8 @@ Two artifacts are produced, both from the same staged tree and behaviourally ide
 | `dist/yamledit.pyz` | ~486 KB | A stdlib zipapp. Prefer this one. |
 | `dist/yamledit.py`  | ~667 KB | Self-extracting single `.py`. Imports its deps from an embedded archive **in memory** — nothing is unpacked to disk, so it works on a read-only filesystem. |
 
-Both bundle their dependencies as pure Python source, so they run on any Python 3.9+
-regardless of platform or interpreter build.
+Both bundle their dependencies as pure Python source, so they run on any Python 3.10+
+regardless of platform or interpreter build. (yamlpath 3.9+ dropped 3.9 and earlier.)
 
 ---
 
@@ -482,6 +482,10 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pytest tests/       # full suite
 .venv/Scripts/python.exe build.py               # build both artifacts
 ```
+
+CI (GitHub Actions) runs the same pytest suite on pull requests and on pushes to
+`main`, across Python 3.10–3.13. Optional Discord pass/fail notifications use the
+`DISCORD_WEBHOOK` repository secret.
 
 `tests/test_bundle.py` skips itself when `dist/` is empty, so tests pass on a fresh clone;
 run `build.py` first to exercise the built artifacts too.

@@ -1,0 +1,73 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+
+      - name: Run tests
+        run: pytest tests/ -q
+
+  # One Discord message for the whole matrix (not one per Python version).
+  # Skipped when DISCORD_WEBHOOK is unset so local forks stay green without a secret.
+  notify:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+    steps:
+      - name: Discord - tests passed
+        if: env.DISCORD_WEBHOOK != '' && needs.test.result == 'success'
+        continue-on-error: true
+        uses: rjstone/discord-webhook-notify@v2
+        with:
+          webhookUrl: ${{ secrets.DISCORD_WEBHOOK }}
+          username: yamledit CI
+          severity: info
+          title: Tests passed
+          details: |
+            **${{ github.repository }}** | `${{ github.ref_name }}`
+            Event: `${{ github.event_name }}` | Result: **success**
+            [View workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+      - name: Discord - tests failed
+        if: env.DISCORD_WEBHOOK != '' && needs.test.result != 'success'
+        continue-on-error: true
+        uses: rjstone/discord-webhook-notify@v2
+        with:
+          webhookUrl: ${{ secrets.DISCORD_WEBHOOK }}
+          username: yamledit CI
+          severity: error
+          title: Tests failed
+          details: |
+            **${{ github.repository }}** | `${{ github.ref_name }}`
+            Event: `${{ github.event_name }}` | Result: **${{ needs.test.result }}**
+            [View workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
