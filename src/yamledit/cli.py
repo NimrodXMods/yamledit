@@ -192,8 +192,11 @@ def apply_ops(args, processor, operations):
         try:
             matches = paths.resolve_for_write(
                 processor, op.path, allow_multi=args.edit_all)
-        except paths.PathError:
-            if not args.create:
+        except paths.PathError as exc:
+            # --create is only for paths that truly do not exist. Multi-match
+            # refusals are also PathError; treating them as create would bypass
+            # --all and rewrite every match via set_value (issue #10).
+            if not args.create or not _is_missing_path_error(exc):
                 raise
             records.append(create(args, processor, op))
             continue
@@ -217,6 +220,15 @@ def apply_ops(args, processor, operations):
     return records
 
 
+def _is_missing_path_error(exc):
+    """True when resolve_for_write failed because the path is absent.
+
+    Multi-match errors also raise PathError; those must not be treated as
+    create targets. The missing-path message always contains 'does not exist'.
+    """
+    return "does not exist" in str(exc)
+
+
 def create(args, processor, op):
     """--create: set a path that does not exist yet.
 
@@ -226,6 +238,14 @@ def create(args, processor, op):
     """
     raw_value = op.value
     if op.payload is None:
+        # Bare !delete means remove a node; there is nothing to remove on a
+        # missing path. (=!delete still stores the literal string — strip
+        # happens below.) Issue #11.
+        if raw_value == ops.DELETE_SENTINEL:
+            raise paths.PathError(
+                "line {}: {!r} does not exist; !delete needs an existing path "
+                "(nothing to remove). To store the literal string, use "
+                "=!delete".format(op.line, op.path))
         if ops.is_delta(raw_value) or raw_value[:1] in "+-":
             raise paths.PathError(
                 "line {}: {!r} does not exist; --create can only set an "
@@ -460,7 +480,9 @@ def read_script(args):
     form instead.
     """
     if args.script and args.script != "-":
-        with open(args.script, "r", encoding="utf-8") as handle:
+        # utf-8-sig strips a leading BOM so Windows-edited scripts do not turn
+        # the first path into '\ufeffstats.str.score' (issue #13).
+        with open(args.script, "r", encoding="utf-8-sig") as handle:
             return handle.read()
     if sys.stdin.isatty():
         raise OSError("stdin is a terminal. {}".format(SCRIPT_FORM))
