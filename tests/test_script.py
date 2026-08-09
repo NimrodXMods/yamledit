@@ -81,8 +81,14 @@ def test_line_numbers_count_ignored_lines():
 
 
 def test_a_line_without_a_separator_is_refused():
-    with pytest.raises(script.ScriptError, match="line 1"):
+    with pytest.raises(script.ScriptError, match=r"line 1.*spaces around"):
         parse("hp.current -4\n")
+
+
+def test_arrow_without_spaces_is_refused():
+    """Issue #14: PATH->VALUE without spaces is not a valid separator."""
+    with pytest.raises(script.ScriptError, match=r"spaces around"):
+        parse("hp.current->-4\n")
 
 
 def test_an_empty_path_is_refused():

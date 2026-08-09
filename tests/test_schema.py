@@ -66,6 +66,17 @@ def test_unreadable_schema_is_reported():
         schema_mod.compile_schema("no_such_schema.json")
 
 
+def test_schema_compile_error_says_nothing_was_written(character, run, capsys, tmp_path):
+    """Issue #14: compile failures use the same 'nothing was written' shape."""
+    bad = tmp_path / "broken.json"
+    bad.write_text("{not valid json", encoding="utf-8")
+    before = character.read_bytes()
+    assert run(character, "--schema", bad, script="xp -> +1\n") == 1
+    assert character.read_bytes() == before
+    err = capsys.readouterr().err
+    assert "nothing was written" in err
+
+
 def test_warn_mode_writes_anyway(character, run, capsys):
     assert run(character, "--schema", TYPED_LEVEL, "--schema-mode", "warn",
                script="level -> veteran\n") == 0
