@@ -193,3 +193,13 @@ is a major bump even if the Python API is untouched.
 - The `<= 0` numeric WARNING is intentional and callers rely on it — don't "clean it up".
 - Schemas in this repo are **test fixtures only**, never canonical; the real schema for any document
   type lives with that document type. See `example_assets/schemas/README.md`.
+
+### Error messages re-prime context
+
+Assume the reader is an **LLM mid-session with drifted context**, not a human
+who will scroll back through `--help-llm`. Every error should name the failure
+*and* re-prime the syntax that usually fixes it (short example forms, same
+spelling as `--help-llm`). A bare "invalid path" that forces another guess is
+itself a bug in the error text. Pattern already used: unquoted-search space
+hint; keyless scalar-search → `list[.%"mid"]` / `list[.="exact"]`. New refusals
+must meet this bar; older messages may be audited later.

@@ -193,6 +193,30 @@ def test_a_read_alone_writes_nothing(character, run):
     assert character.read_bytes() == before
 
 
+def test_keyless_scalar_search_error_reprimes_self_ref_syntax(
+        character, run, capsys):
+    """Issue #4: agents invent list[^"…"]; the error must teach list[.%…]."""
+    assert run(character, script='gear[^"torch"] -> ?\n') == 1
+    err = capsys.readouterr().err
+    assert "not a valid YAML Path" in err
+    assert "Missing search operand" in err
+    assert 'list[.%' in err
+    assert "nothing was written" in err
+
+
+def test_scalar_list_self_search_replace_and_delete(character, run):
+    """Partial match via '.' updates/deletes a scalar list item in place."""
+    assert run(character, script="gear -> +Something in the courtyard quiet\n"
+                                 "gear -> +Tunnel collapsed\n"
+                                 "gear -> +river noise\n") == 0
+    assert run(character,
+               script='gear[.%"courtyard"] -> courtyard resolved\n') == 0
+    assert load(character)["gear"] == [
+        "courtyard resolved", "Tunnel collapsed", "river noise"]
+    assert run(character, script='gear[.^"Tunnel"] -> !delete\n') == 0
+    assert load(character)["gear"] == ["courtyard resolved", "river noise"]
+
+
 def test_reading_a_missing_path_is_refused(character, run):
     assert run(character, script="nope.nope -> ?\n") == 1
 

@@ -171,10 +171,10 @@ def apply_ops(args, processor, operations):
     records = []
 
     for op in operations:
-        if not paths.is_valid(op.path):
+        reason = paths.invalid_path_reason(op.path)
+        if reason is not None:
             raise paths.PathError(
-                "line {}: {!r} is not a valid YAML Path".format(
-                    op.line, op.path))
+                "line {}: {}".format(op.line, reason))
 
         if op.kind == script_mod.READ:
             records.extend(read_op(processor, op, args.file))

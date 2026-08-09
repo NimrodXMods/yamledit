@@ -88,6 +88,39 @@ def test_escaped_dot_in_key(tmp_path):
 
 def test_invalid_path_is_reported(processor):
     assert not paths.is_valid("fronts[")
+    reason = paths.invalid_path_reason("fronts[")
+    assert reason is not None
+    assert "not a valid YAML Path" in reason
+
+
+def test_scalar_list_self_search(tmp_path):
+    """'.' is the attribute for matching a scalar list item by its own value."""
+    document = tmp_path / "threads.yaml"
+    document.write_text(
+        "open_threads:\n"
+        "  - Something in the courtyard went quiet\n"
+        "  - Tunnel collapsed on purpose\n"
+        "  - unrelated river noise\n",
+        encoding="utf-8")
+    proc = paths.build_processor(yamlio.load(document))
+    assert values(proc, 'open_threads[.%"courtyard"]') == [
+        "Something in the courtyard went quiet"]
+    assert values(proc, 'open_threads[.^"Tunnel"]') == [
+        "Tunnel collapsed on purpose"]
+    assert values(proc, 'open_threads[.="unrelated river noise"]') == [
+        "unrelated river noise"]
+    assert values(proc, 'open_threads[.$"quiet"]') == [
+        "Something in the courtyard went quiet"]
+
+
+def test_keyless_scalar_search_explains_self_ref_syntax():
+    """list[^"x"] is the guess agents make; the error must re-prime '.' syntax."""
+    reason = paths.invalid_path_reason('open_threads[^"Something in the courtyard"]')
+    assert reason is not None
+    assert "not a valid YAML Path" in reason
+    assert "Missing search operand" in reason
+    assert 'list[.%' in reason
+    assert "'.'" in reason or '"."' in reason or "'.' as the attribute" in reason
 
 
 def test_multi_match_write_is_refused_without_all(processor):

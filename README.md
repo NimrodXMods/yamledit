@@ -185,7 +185,8 @@ notation are equivalent.
 | `[N]` | `fronts[0].dangers[1]` | list index; negatives count from the end |
 | `*` | `stats.*.score` | every immediate child |
 | `**` | `**.name` | deep traversal at any depth |
-| `[key=value]` | `fronts[name=Ragnar]` | search; also `^` `$` `%` `<` `>` `<=` `>=` `=~` |
+| `[key=value]` | `fronts[name=Ragnar]` | search a list of maps by field; also `^` `$` `%` `<` `>` `<=` `>=` `=~` |
+| `[.=…]` `[.^…]` `[.$…]` `[.%…]` | `open_threads[.%"courtyard"]` | same operators on a **scalar** list (`.` = the item itself). Setting that path replaces the item; `!delete` removes it |
 | `[!...]` | `fronts[!level=campaign]` | negated search |
 | keywords | `npcs[has_child(portents)]` | `has_child` `max` `min` `distinct` `unique` `parent` `name` |
 | slices | `session_log[0:3]` | ranges |
