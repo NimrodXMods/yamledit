@@ -53,6 +53,7 @@ jobs:
           username: yamledit CI
           severity: info
           title: Tests passed
+          flags: SuppressNotifications
           details: |
             **${{ github.repository }}** | `${{ github.ref_name }}`
             Event: `${{ github.event_name }}` | Result: **success**
