@@ -221,14 +221,16 @@ def create(args, processor, op):
         if ops.is_delta(raw_value) or raw_value[:1] in "+-":
             raise paths.PathError(
                 "line {}: {!r} does not exist; --create can only set an "
-                "absolute value, not apply {!r}".format(
-                    op.line, op.path, raw_value))
+                "absolute value, not apply {!r} (create with =VALUE / "
+                "=[item] / ={{k: v}}, e.g. {} -> =[\"Meadcalm\"])".format(
+                    op.line, op.path, raw_value, op.path))
         value = ops.parse_item(ops.strip_clobber(raw_value))
     else:
         if raw_value in ("+", "-"):
             raise paths.PathError(
                 "line {}: {!r} does not exist; --create cannot append to or "
-                "remove from a list that is not there".format(
+                "remove from a list that is not there (create the list first "
+                "with =[] or =[item], then +ITEM on a later line)".format(
                     op.line, op.path))
         value = op.payload
 

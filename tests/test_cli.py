@@ -392,9 +392,23 @@ def test_create_strips_the_clobber_prefix_from_scalars(character, run):
     assert load(character)["title"] == "Ghoulbane"
 
 
-def test_create_refuses_a_delta(character, run):
+def test_create_refuses_a_delta(character, run, capsys):
     """There is no current value for a delta to be applied to."""
     assert run(character, "--create", script="coin.gold -> +5\n") == 1
+    err = capsys.readouterr().err
+    assert "absolute value" in err
+    assert "=[item]" in err or '=["Meadcalm"]' in err
+
+
+def test_create_refuses_append_and_reprimes_absolute_set(character, run, capsys):
+    """Issue #3: +ITEM on a missing path needs =[item], not append."""
+    assert run(character, "--create",
+               script="regions.vale.steadings -> +Meadcalm\n") == 1
+    err = capsys.readouterr().err
+    assert "absolute value" in err
+    assert "+Meadcalm" in err
+    assert "=[item]" in err or '=["Meadcalm"]' in err
+    assert "nothing was written" in err
 
 
 def test_create_writes_a_block(character, run):

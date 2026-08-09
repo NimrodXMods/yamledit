@@ -114,7 +114,9 @@ FLAGS
   --script FILE      read the script from FILE instead of stdin ('-' is stdin)
   --json             machine-readable output (see below)
   --dry-run          report what would change, write nothing
-  --create           permit creating paths that do not exist
+  --create           permit missing paths; absolute set only (=value, =[],
+                     ={{…}}). Not +ITEM / +N / -ITEM / -N — a new path has
+                     nothing to adjust. Create-and-populate: key -> =[item]
   --all              permit one path to edit/delete every node it matches
   --schema FILE      validate the edited document before writing (JSON or YAML)
   --schema-mode M    error (default; aborts the write) | warn (writes anyway)
@@ -165,6 +167,7 @@ EXAMPLES
   yamledit g.yaml --create <<'EOF'
   fronts[name="The Hollow Cabal"].dangers[0].checked -> true
   active_combat -> =[{{monster: Ghoul, hp: 9}}]
+  steadings -> =["Meadcalm"]             # new list in one step (not +ITEM)
   session_log -> +@LOGEND
   The envoy said "no" - twice. Costs: 3 coin; see note #4.
   A second paragraph, stored verbatim.
