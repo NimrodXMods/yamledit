@@ -39,7 +39,7 @@ PATH accepts the full YAML Path grammar (dot or /slash notation):
     fronts[0].dangers[1].checked   list indices, negative indices too
     stats.*.score                  every immediate child
     **.name                        deep traversal
-    fronts[name=Ragnar]            search: = ^ $ %% < > <= >= =~ , negate with !
+    fronts[name=Ragnar]            search: = ^ $ % < > <= >= =~ , negate with !
     npcs[has_child(portents)]      search keywords: has_child max min
                                    distinct unique parent name
     session_log[0:3]               slices
@@ -142,24 +142,28 @@ def read_op(processor, op, file):
     """Resolve one `PATH -> ?` into read records."""
     try:
         matches = paths.resolve(processor, op.path, mustexist=True)
-    except paths.PathError:
-        # yamlpath's raw "does not match any nodes" text is not actionable for
-        # an LLM; normalize to the same shape as write-misses, with a read-specific
-        # re-prime (reads never create).
-        raise paths.PathError(
-            "{!r} does not exist in {}{} (reads cannot create; check the path, "
-            "or write first with --create: {} -> =VALUE)".format(
-                op.path, file, paths.whitespace_hint(op.path), op.path))
+    except paths.PathError as exc:
+        if not _looks_like_missing_path(exc):
+            # Non-missing yamlpath failures keep their detail (issue #14).
+            raise paths.PathError(
+                "{}{}".format(exc, paths.whitespace_hint(op.path))) from exc
+        raise paths.PathError(_missing_read_message(
+            op.path, file)) from exc
     if not matches:
-        raise paths.PathError(
-            "{!r} does not exist in {}{} (reads cannot create; check the path, "
-            "or write first with --create: {} -> =VALUE)".format(
-                op.path, file, paths.whitespace_hint(op.path), op.path))
+        raise paths.PathError(_missing_read_message(op.path, file))
     return [{
         "op": OP_READ,
         "path": paths.describe(node, op.path),
         "value": schema_mod.to_plain(paths.value_of(node)),
     } for node in matches]
+
+
+def _missing_read_message(path, file):
+    """Read-specific missing-path text with re-prime (reads never create)."""
+    return (
+        "{!r} does not exist in {}{} (reads cannot create; check the path, "
+        "or write first with --create: {} -> =VALUE)".format(
+            path, file, paths.whitespace_hint(path), path))
 
 
 def apply_ops(args, processor, operations):
@@ -179,54 +183,73 @@ def apply_ops(args, processor, operations):
     records = []
 
     for op in operations:
-        reason = paths.invalid_path_reason(op.path)
-        if reason is not None:
-            raise paths.PathError(
-                "line {}: {}".format(op.line, reason))
-
-        if op.kind == script_mod.READ:
-            records.extend(read_op(processor, op, args.file))
-            continue
-
-        raw_value = op.value
         try:
-            matches = paths.resolve_for_write(
-                processor, op.path, allow_multi=args.edit_all)
-        except paths.PathError as exc:
-            # --create is only for paths that truly do not exist. Multi-match
-            # refusals are also PathError; treating them as create would bypass
-            # --all and rewrite every match via set_value (issue #10).
-            if not args.create or not _is_missing_path_error(exc):
-                raise
-            records.append(create(args, processor, op))
-            continue
-
-        if raw_value == ops.DELETE_SENTINEL:
-            records.extend(delete_matches(processor, matches, op.path))
-            continue
-
-        for node in matches:
-            edit = ops.plan(node.node, raw_value,
-                            paths.describe(node, op.path), op.payload)
-            edit.commit(node)
-            records.append({
-                "op": edit.op,
-                "path": edit.path,
-                "old": schema_mod.to_plain(edit.old),
-                "new": schema_mod.to_plain(edit.new),
-                "warning": edit.warning,
-            })
+            records.extend(_apply_one(args, processor, op))
+        except (paths.PathError, ops.OpError) as exc:
+            # Issue #12: every apply-loop failure names its script line.
+            raise _with_line(op.line, exc) from exc
 
     return records
 
 
-def _is_missing_path_error(exc):
-    """True when resolve_for_write failed because the path is absent.
+def _apply_one(args, processor, op):
+    """Apply a single operation; raises without a line prefix (caller adds it)."""
+    reason = paths.invalid_path_reason(op.path)
+    if reason is not None:
+        raise paths.PathError(reason)
 
-    Multi-match errors also raise PathError; those must not be treated as
-    create targets. The missing-path message always contains 'does not exist'.
+    if op.kind == script_mod.READ:
+        return read_op(processor, op, args.file)
+
+    raw_value = op.value
+    try:
+        matches = paths.resolve_for_write(
+            processor, op.path, allow_multi=args.edit_all)
+    except paths.PathError as exc:
+        # --create is only for paths that truly do not exist. Multi-match
+        # refusals are also PathError; treating them as create would bypass
+        # --all and rewrite every match via set_value (issue #10).
+        if not args.create or not _looks_like_missing_path(exc):
+            raise
+        return [create(args, processor, op)]
+
+    if raw_value == ops.DELETE_SENTINEL:
+        return delete_matches(processor, matches, op.path)
+
+    records = []
+    for node in matches:
+        edit = ops.plan(node.node, raw_value,
+                        paths.describe(node, op.path), op.payload)
+        edit.commit(node)
+        records.append({
+            "op": edit.op,
+            "path": edit.path,
+            "old": schema_mod.to_plain(edit.old),
+            "new": schema_mod.to_plain(edit.new),
+            "warning": edit.warning,
+        })
+    return records
+
+
+def _with_line(line, exc):
+    """Ensure an apply-loop error is prefixed with `line N:` (issue #12)."""
+    text = str(exc)
+    if text.startswith("line "):
+        return exc
+    return type(exc)("line {}: {}".format(line, text))
+
+
+def _looks_like_missing_path(exc):
+    """True when a path failure means 'no such node', not multi-match / other.
+
+    Covers our 'does not exist' wording and yamlpath's 'does not match any
+    nodes' text. Multi-match errors must not match (issue #10 / #14).
     """
-    return "does not exist" in str(exc)
+    text = str(exc).lower()
+    if "matches" in text and "nodes" in text and "--all" in text:
+        return False
+    return ("does not exist" in text
+            or "does not match any nodes" in text)
 
 
 def create(args, processor, op):
@@ -365,7 +388,8 @@ def finalize(args, data, records):
         try:
             validator = schema_mod.compile_schema(args.schema)
         except schema_mod.SchemaError as exc:
-            return fail(str(exc), args.json)
+            return fail(
+                "{} (nothing was written)".format(exc), args.json)
         violations = schema_mod.validate(validator, data)
         if violations and args.schema_mode == "error":
             return fail(

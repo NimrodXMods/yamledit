@@ -231,6 +231,20 @@ def test_reading_a_missing_path_is_refused(character, run, capsys):
     assert "does not exist" in err
     assert "reads cannot create" in err
     assert "--create" in err
+    assert "line 1:" in err
+
+
+def test_apply_errors_include_script_line_numbers(character, run, capsys):
+    """Issue #12: plan/resolve refusals must name the script line."""
+    assert run(character, script="xp -> +1\ngear -> sword\n") == 1
+    err = capsys.readouterr().err
+    assert "line 2:" in err
+    assert "is a list" in err
+
+    assert run(character, script="xp -> +1\nnope -> 1\n") == 1
+    err = capsys.readouterr().err
+    assert "line 2:" in err
+    assert "does not exist" in err
 
 
 # --- atomicity and guards ------------------------------------------------

@@ -69,9 +69,9 @@ PATH SYNTAX (subset shown; full spec: {spec_url})
   "key with space"   quoted        key\\.with\\.dots   escaped
 
 VALUE SYNTAX
-  Every line is `PATH -> VALUE`. The FIRST ` -> ` splits it; later ones belong
-  to the value, so `note -> a -> b` sets the string 'a -> b'. Blank lines and
-  lines starting with # are ignored.
+  Every line is `PATH -> VALUE`. Spaces around `->` are required (the first
+  ` -> ` splits the line). Later arrows belong to the value: `note -> a -> b`
+  sets the string 'a -> b'. Blank lines and lines starting with # are ignored.
   ?             READ this path instead of writing it     hp.current -> ?
   +N  -N        numeric delta on the current value       hp.current -> -4
   +ITEM         append to a list                         gear -> +torch
@@ -80,8 +80,10 @@ VALUE SYNTAX
   =VALUE        clobber: replace the node outright, including a whole list or
                 mapping. =[] ={{a: 1}} =scalar
   !delete       remove the node
-  other         absolute set; int/float/bool/null if it looks like one, else
-                str. Spaces need no quoting: `name -> The Hollow Cabal`.
+  other         absolute set; int/float/bool/null if it looks like one
+                (true/false/yes/no, null/none/~, 1e2), else str. Spaces need
+                no quoting: `name -> The Hollow Cabal`. Force a string with a
+                block if a bare token would coerce.
 
 BLOCKS AND FILES - for multi-line text, or anything structured
   @NAME  ... NAME    literal text, verbatim, until a line reading exactly NAME
