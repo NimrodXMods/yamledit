@@ -170,11 +170,43 @@ def test_near_miss_reattaches_a_trailing_index(processor):
 
 
 def test_leaf_found_nowhere_keeps_the_create_advice(processor):
+    """No near-miss to name, so the flag is still what the caller is told.
+
+    The wording moved to the issue #28 middle case - 'hp' exists and only the
+    leaf is new - but the advice, and the absence of a suggestion, are the
+    point of this test.
+    """
     with pytest.raises(paths.PathError) as excinfo:
         paths.resolve_for_write(processor, "hp.currnet")
     message = str(excinfo.value)
-    assert "use --create to add it" in message
+    assert "(use --create)" in message
     assert "Did you mean" not in message
+
+
+# Issue #28: parent_of answers "what would this key be added to?", and its
+# answer is only ever used to look a node up and compare it by identity, so a
+# wrong split fails closed rather than permitting anything.
+def test_parent_of_strips_the_last_segment():
+    assert paths.parent_of("a.b[0].c") == "a.b[0]"
+    assert paths.parent_of("a[0]") == "a"
+    assert paths.parent_of("a.b") == "a"
+    assert paths.parent_of("a/b/c") == "a/b"
+    assert paths.parent_of("top") == ""
+
+
+def test_missing_leaf_says_the_parent_exists(processor):
+    """'use --create to add it' read as though the parent were missing too."""
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "load.currnet")
+    message = str(excinfo.value)
+    assert "but 'load' does" in message
+    assert "add a new key to it" in message
+
+
+def test_missing_top_level_key_keeps_the_plain_wording(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "sessoin_number")
+    assert "does not exist (use --create to add it)" in str(excinfo.value)
 
 
 def test_near_miss_hint_is_silent_on_wildcards(processor):

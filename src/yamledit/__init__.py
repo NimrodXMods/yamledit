@@ -1,3 +1,3 @@
 """yamledit - targeted, low-token edits to YAML files with full YAML Path support."""
 
-__version__ = "3.4.0"
+__version__ = "3.5.0"
