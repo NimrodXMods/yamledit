@@ -102,13 +102,43 @@ def parse_item(raw):
 
     Anything larger - multi-line prose, a document from a file - arrives already
     parsed as a payload, resolved by script.py before it ever reaches here.
+
+    Opening with '{' or '[' states the intent unambiguously, so a fragment that
+    then fails to parse is a malformed value and is refused as one. Falling back
+    to the raw string instead stored the whole malformed text as a list item,
+    and the caller found out - if at all - from a schema violation blaming the
+    document, several layers away from the stray character that caused it
+    (issue #20).
     """
     if raw[:1] in "{[":
         try:
             return _load_yaml_fragment(raw)
-        except Exception:  # noqa: BLE001 - fall back to treating it as a string
-            pass
+        except Exception as exc:  # noqa: BLE001 - any parse failure is the value's
+            raise OpError(
+                "{!r} opens with {!r} so it is read as inline flow YAML, but it "
+                "does not parse ({}). Inline items are single-line flow style: "
+                "+{{k: v}} or +[a, b]. For text that merely starts with a "
+                "brace, use a literal block: path -> +@END ... END".format(
+                    raw, raw[0], _fragment_error_detail(exc))) from exc
     return parse_value(raw)
+
+
+def _fragment_error_detail(exc):
+    """One short clause from a ruamel parse error.
+
+    ruamel reports with a multi-line caret diagram naming "<unicode string>",
+    which is noise to a caller who can see their own value quoted in the
+    message. Its MarkedYAMLError carries the useful half on .problem ("expected
+    ',' or '}', but got '<stream end>'"); the leading "while parsing a flow
+    mapping" context is what a naive first-clause split would keep instead.
+    """
+    detail = " ".join(str(getattr(exc, "problem", "") or "").split())
+    if not detail:
+        text = " ".join(str(exc).split())
+        detail = text.split(' in "<unicode string>"')[0].strip()
+    if len(detail) > 120:
+        detail = detail[:117] + "..."
+    return detail or "invalid YAML"
 
 
 def is_delta(raw):
