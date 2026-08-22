@@ -301,8 +301,12 @@ def _schema_additions(schema_doc, processor, matches, op, present):
     # Seeded from the whole document, not just what this expression matched:
     # a key the file has is never a schema suggestion, even when the listing
     # did not happen to reach it.
-    seen = {_shape_of(path) for path in present}
-    seen.update(_shape_of(path) for path in paths.document_paths(processor))
+    # Both spellings go in: an exact path settles a concrete candidate, and
+    # its shape settles a `[*]` one. They can never collide, since only a
+    # generalised path contains `[*]`.
+    known = paths.document_paths(processor) | present
+    seen = set(known)
+    seen.update(_shape_of(path) for path in known)
     records = []
     for anchor in anchors:
         records.extend(_schema_records(schema_doc, anchor, seen, depth))
@@ -324,10 +328,15 @@ def _schema_records(schema_doc, anchor, seen, depth=6):
     records = []
     for path, kind in schema_mod.paths_under(
             schema_doc, node, anchor, depth=depth):
-        shape = _shape_of(path)
-        if shape in seen:
+        # A concrete candidate is judged on its own path: `fronts[0]` having
+        # an impulse says nothing about whether `fronts[1]` does, and
+        # suppressing it there hides exactly the "what may I write here" the
+        # listing is for. Only a `[*]` candidate is judged by shape, where any
+        # one real item already demonstrates the shape.
+        key = _shape_of(path) if "[*]" in path else path
+        if key in seen:
             continue
-        seen.add(shape)
+        seen.add(key)
         records.append({
             "op": OP_PATHS,
             "path": path,
