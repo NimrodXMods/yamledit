@@ -190,8 +190,12 @@ EOF
 # current_location.party.area
 ```
 
-`** -> ??` lists the whole document's shape. Note the difference from `** -> ?`, which prints
-every *value* too — on a populated file that costs more than reading the file itself.
+`** -> ??` lists the whole document's shape. `** -> ?` prints every *value* too, so its size
+follows what the file holds rather than how many paths it has: against long prose values a full
+read can cost more than reading the file outright, while the listing stays proportional to the
+number of paths. Where values are short and paths are deep the ordering reverses. Reach for `??`
+when you want the shape and `?` when you want the data — which of the two is smaller depends on
+the file.
 
 Each path carries its type. With `--schema`, the listing also covers what the file *may* hold
 but doesn't yet — which is the other half of "I don't know the path", since an empty `npcs: []`
