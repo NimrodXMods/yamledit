@@ -22,6 +22,7 @@ INVOCATION
     yamledit FILE [flags] <<'EOF'
     PATH -> VALUE      # write
     PATH -> ?          # read
+    PATH -> ??         # list matching paths (wildcards explore)
     EOF
 
   The quotes around EOF matter: they stop the shell touching the text, so
@@ -74,6 +75,7 @@ VALUE SYNTAX
   ` -> ` splits the line). Later arrows belong to the value: `note -> a -> b`
   sets the string 'a -> b'. Blank lines and lines starting with # are ignored.
   ?             READ this path instead of writing it     hp.current -> ?
+  ??            list matching paths, no values      ** -> ??  **.key -> ??
   +N  -N        numeric delta on the current value       hp.current -> -4
   +ITEM         append to a list                         gear -> +torch
   -ITEM         remove first matching element            gear -> -rations

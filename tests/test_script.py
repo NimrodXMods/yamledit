@@ -214,3 +214,22 @@ def test_a_dotted_block_name_is_a_delimiter_not_a_path():
     """The rule is exceptionless, so +@notes.yaml opens a block."""
     ops = parse("note -> +@notes.yaml\nbody\nnotes.yaml\n")
     assert ops[0].payload == "body"
+
+
+# Issue #27: `??` is discovery, so it has to parse as its own kind rather than
+# as a write of the literal string "??".
+def test_a_double_question_mark_parses_as_a_paths_listing():
+    ops = parse("current_location.** -> ??\n")
+    assert ops[0].kind == script.PATHS
+    assert ops[0].path == "current_location.**"
+
+
+def test_a_single_question_mark_is_still_a_read():
+    assert parse("hp -> ?\n")[0].kind == script.READ
+
+
+def test_a_longer_question_run_is_an_ordinary_value():
+    """Only the exact sentinel is special; '???' is a string."""
+    op = parse("note -> ???\n")[0]
+    assert op.kind == script.WRITE
+    assert op.value == "???"

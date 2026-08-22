@@ -174,6 +174,29 @@ that once, rather than embedding a copy of the docs that will drift.
 
 `--help` remains the normal, shorter human help.
 
+### Finding a path you don't know
+
+`PATH -> ??` lists the paths an expression matches, without their values. Point a wildcard at
+the part of the shape you're unsure of, instead of reading the file — which is the cost this
+tool exists to avoid:
+
+```bash
+yamledit sheet.yaml <<'EOF'
+* -> ??                  # the top level
+current_location.** -> ??  # everything under one key
+**.prepared_spells -> ??   # find a key at any depth
+EOF
+# current_location.party.region
+# current_location.party.area
+```
+
+`** -> ??` lists the whole document's shape. Note the difference from `** -> ?`, which prints
+every *value* too — on a populated file that costs more than reading the file itself.
+
+When a path does miss, the error names the closest real paths: an exact match on the leaf key
+first (`cleric_spellcasting.prepared_spells` → `class_specifics.cleric_spellcasting.prepared_spells`),
+and failing that the nearest spelling (`campaign_name` → `campaign`).
+
 ## Path syntax
 
 Paths use the [YAML Path](https://github.com/wwkimball/yamlpath) grammar. Dot and slash

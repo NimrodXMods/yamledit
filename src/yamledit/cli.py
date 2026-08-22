@@ -128,6 +128,9 @@ def build_parser():
 #: single stream can carry reads, writes and deletions in script order.
 OP_READ = "read"
 
+#: `PATH -> ??` - the matching paths, without their values.
+OP_PATHS = "paths"
+
 
 def _describe(exc):
     """Text for an exception, never empty.
@@ -149,8 +152,13 @@ def fail(message, use_json):
     return 1
 
 
-def read_op(processor, op, file):
-    """Resolve one `PATH -> ?` into read records."""
+def _resolve_read(processor, op, file, missing):
+    """Resolve a non-writing operation, or raise with `missing`'s text.
+
+    Reads and path listings fail identically but need different advice: a
+    listing is already the thing you reach for when you do not know the path,
+    so telling it to "write first with --create" is nonsense.
+    """
     try:
         matches = paths.resolve(processor, op.path, mustexist=True)
     except paths.PathError as exc:
@@ -158,16 +166,44 @@ def read_op(processor, op, file):
             # Non-missing yamlpath failures keep their detail (issue #14).
             raise paths.PathError(
                 "{}{}".format(exc, paths.whitespace_hint(op.path))) from exc
-        raise paths.PathError(_missing_read_message(
-            processor, op.path, file)) from exc
+        raise paths.PathError(missing(processor, op.path, file)) from exc
     if not matches:
-        raise paths.PathError(
-            _missing_read_message(processor, op.path, file))
+        raise paths.PathError(missing(processor, op.path, file))
+    return matches
+
+
+def read_op(processor, op, file):
+    """Resolve one `PATH -> ?` into read records."""
+    matches = _resolve_read(processor, op, file, _missing_read_message)
     return [{
         "op": OP_READ,
         "path": paths.describe(node, op.path),
         "value": schema_mod.to_plain(paths.value_of(node)),
     } for node in matches]
+
+
+def paths_op(processor, op, file):
+    """Resolve one `PATH -> ??` into path-only records.
+
+    Same resolution as a read, minus the values. That is the whole point: a
+    caller who does not know the shape can point a wildcard at it and get back
+    the addresses alone, instead of the document.
+    """
+    matches = _resolve_read(processor, op, file, _no_paths_message)
+    return [{
+        "op": OP_PATHS,
+        "path": paths.describe(node, op.path),
+    } for node in matches]
+
+
+def _no_paths_message(processor, path, file):
+    """Nothing matched a `??` listing - which is itself the discovery tool."""
+    hint = paths.near_miss_hint(processor, path)
+    return (
+        "{!r} matches nothing in {}{}{} (listing creates nothing; widen it - "
+        "`** -> ??` lists every path, `**.key -> ??` finds a key at any "
+        "depth)".format(path, file, "." + hint if hint else "",
+                        paths.whitespace_hint(path)))
 
 
 def _missing_read_message(processor, path, file):
@@ -255,6 +291,9 @@ def _apply_one(args, processor, op, fresh=()):
 
     if op.kind == script_mod.READ:
         return read_op(processor, op, args.file)
+
+    if op.kind == script_mod.PATHS:
+        return paths_op(processor, op, args.file)
 
     raw_value = op.value
     try:
@@ -474,6 +513,9 @@ def report(results, args):
 
     prefix = "[dry-run] " if args.dry_run else ""
     for record in records:
+        if record["op"] == OP_PATHS:
+            print(record["path"])
+            continue
         if record["op"] == OP_READ:
             # Never abbreviated: a read is an explicit request for the value,
             # and the single-read form is documented as capturable directly.
@@ -529,7 +571,7 @@ def finalize(args, data, records):
 
     results = {"records": records, "schema_violations": violations}
 
-    if args.dry_run or all(r["op"] == OP_READ for r in records):
+    if args.dry_run or all(r["op"] in (OP_READ, OP_PATHS) for r in records):
         report(results, args)
         return 0
 

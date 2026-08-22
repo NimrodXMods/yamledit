@@ -471,6 +471,61 @@ def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
     assert run(character, script="hp -> @END\ntext\nEND\n") == 1
 
 
+# --- path discovery (issue #27) ------------------------------------------
+
+def test_paths_listing_prints_paths_without_values(character, run, capsys):
+    assert run(character, script="stats.* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "stats.str" in out
+    assert ":" not in out  # no values, so no `path: value` separator
+
+
+def test_wildcards_explore_an_unknown_shape(character, run, capsys):
+    """The point of the form: point a wildcard at what you do not know."""
+    assert run(character, script="* -> ??\n") == 0
+    top = capsys.readouterr().out.split()
+    assert "hp" in top and "gear" in top
+    # Empty containers are listed too - they are what a session-end write
+    # is looking for, and `** -> ?` cannot see them.
+    assert "debilities" in top
+
+
+def test_a_deep_search_lists_the_one_real_path(character, run, capsys):
+    assert run(character, script="**.score -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "stats.str.score" in out
+
+
+def test_listing_costs_less_than_the_values(character, run, capsys):
+    """`** -> ??` against `** -> ?`: the whole reason the form exists."""
+    assert run(character, script="** -> ??\n") == 0
+    without_values = len(capsys.readouterr().out)
+    assert run(character, script="** -> ?\n") == 0
+    with_values = len(capsys.readouterr().out)
+    assert without_values < with_values
+
+
+def test_a_listing_writes_nothing(character, run):
+    before = character.read_bytes()
+    assert run(character, script="** -> ??\n") == 0
+    assert character.read_bytes() == before
+
+
+def test_a_listing_that_matches_nothing_does_not_advise_creating(
+        character, run, capsys):
+    assert run(character, script="nope.** -> ??\n") == 1
+    err = capsys.readouterr().err
+    assert "matches nothing" in err
+    assert "--create" not in err
+
+
+def test_listing_records_carry_the_op(character, run, capsys):
+    assert run(character, "--json", script="stats.str.* -> ??\n") == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    assert {r["op"] for r in records} == {"paths"}
+    assert "value" not in records[0]
+
+
 # --- output volume (issue #29) -------------------------------------------
 
 LONG_ITEM = ("The party descended into the hollow reach and found the wound "

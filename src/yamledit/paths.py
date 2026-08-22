@@ -7,6 +7,7 @@ notation, escaping and quoted keys. What it does not give us is any notion of a
 mutation being *unsafe*, because it is a general-purpose query engine. That part
 lives here.
 """
+import difflib
 import re
 import types
 
@@ -142,14 +143,15 @@ def near_miss_hint(processor, path, limit=3):
         leaf, suffix = _leaf_of(path)
         if not leaf:
             return ""
-        matches = resolve(processor, "**." + leaf, mustexist=True)
-        candidates = []
-        for node in matches:
-            found = "{}{}".format(describe(node, ""), suffix)
-            if found and found != path and found not in candidates:
-                candidates.append(found)
-            if len(candidates) == limit:
-                break
+        known = _key_index(processor)
+        candidates = _matches_for_leaf(known, leaf, suffix, path, limit)
+        if not candidates:
+            # The leaf itself is misspelled rather than misplaced, so an exact
+            # match finds nothing: 'campaign_name' where the key is
+            # 'campaign'. Fall back to the closest key names in the document
+            # (issue #27). Second, because an exact hit is always the better
+            # answer.
+            candidates = _fuzzy_matches(known, leaf, suffix, path, limit)
         if not candidates:
             return ""
         if len(candidates) == 1:
@@ -158,6 +160,59 @@ def near_miss_hint(processor, path, limit=3):
             ", ".join(repr(found) for found in candidates))
     except Exception:  # noqa: BLE001 - a hint must never become the failure
         return ""
+
+
+def _matches_for_leaf(known, leaf, suffix, path, limit):
+    """Concrete paths whose last segment is exactly `leaf`."""
+    return _paths_for_keys(known, [leaf], suffix, path, limit)
+
+
+def _fuzzy_matches(known, leaf, suffix, path, limit):
+    """Concrete paths whose last segment is a near spelling of `leaf`.
+
+    The cutoff is deliberately strict: 'campaign_name' -> 'campaign' scores
+    0.76 and is worth offering, 'xp_total' -> 'xp' scores 0.40 and is noise.
+    """
+    close = difflib.get_close_matches(leaf, list(known), n=limit, cutoff=0.7)
+    return _paths_for_keys(known, close, suffix, path, limit)
+
+
+def _paths_for_keys(known, keys, suffix, path, limit):
+    candidates = []
+    for key in keys:
+        for described in known.get(key, ()):
+            found = "{}{}".format(described, suffix)
+            if found != path and found not in candidates:
+                candidates.append(found)
+            if len(candidates) == limit:
+                return candidates
+    return candidates
+
+
+def _key_index(processor):
+    """Map every key name in the document to the paths that spell it.
+
+    Walked directly rather than queried as `**`, because yamlpath's deep
+    traversal yields only value-bearing leaves: an empty `debilities: []` is
+    invisible to it. Empty containers are exactly what a caller is looking for
+    when they go to add the session's first bond, so a suggestion index that
+    cannot see them is missing its best cases (issue #27).
+    """
+    known = {}
+
+    def walk(node, prefix):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                name = str(key)
+                here = "{}.{}".format(prefix, name) if prefix else name
+                known.setdefault(name, []).append(here)
+                walk(value, here)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                walk(value, "{}[{}]".format(prefix, index))
+
+    walk(getattr(processor, "data", None), "")
+    return known
 
 
 def _split_last_segment(path):
