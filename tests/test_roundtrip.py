@@ -143,3 +143,67 @@ def test_write_is_atomic_and_leaves_no_temp_files(character, run):
     run(character, script="xp -> +1\n")
     leftovers = list(character.parent.glob(".yamledit-*"))
     assert leftovers == []
+
+
+# --- timestamps (issue #45) ----------------------------------------------
+
+#: Every temporal spelling that has to survive a save untouched. The zoned
+#: entries are the point: an offset-zoned stamp used to move forward by its own
+#: offset on every write, so `a` compounded to 15:00, then 20:30, then rolled
+#: into the next day - and none of these keys is ever edited by these tests.
+TIMESTAMPS = (
+    "a: 2026-08-22T09:30:00+05:30\n"
+    "west: 2026-08-22T09:30:00-08:00\n"
+    "zulu: 2026-08-22T04:00:00Z\n"
+    "naive: 2026-08-22T04:00:00\n"
+    "spaced: 2026-08-22 04:00:00\n"
+    "micro: 2026-08-22T04:00:00.123456Z\n"
+    "day: 2026-08-22\n"
+    "anchored: &ts 2026-08-22T01:02:03+02:00\n"
+    "alias: *ts\n"
+    "counter: 1\n"
+)
+
+
+def _timestamps(tmp_path):
+    target = tmp_path / "stamps.yaml"
+    target.write_text(TIMESTAMPS, encoding="utf-8")
+    return target
+
+
+def test_timestamps_survive_an_unrelated_edit(tmp_path, run):
+    target = _timestamps(tmp_path)
+    assert run(target, script="counter -> 2\n") == 0
+    assert target.read_text(encoding="utf-8") == TIMESTAMPS.replace(
+        "counter: 1", "counter: 2")
+
+
+def test_timestamps_do_not_drift_across_repeated_writes(tmp_path, run):
+    """The compounding half: saving rewrites every key, not just the edited one."""
+    target = _timestamps(tmp_path)
+    for _ in range(5):
+        assert run(target, script="counter -> +1\n") == 0
+    assert target.read_text(encoding="utf-8") == TIMESTAMPS.replace(
+        "counter: 1", "counter: 6")
+
+
+def test_a_zoned_timestamp_reads_as_the_document_spells_it(tmp_path, run, capsys):
+    target = _timestamps(tmp_path)
+    assert run(target, script="a -> ?\n") == 0
+    assert capsys.readouterr().out.strip() == "2026-08-22T09:30:00+05:30"
+
+
+def test_a_zoned_timestamp_writes_back_unchanged(tmp_path, run):
+    target = _timestamps(tmp_path)
+    assert run(target, script="a -> 2026-08-22T09:30:00+05:30\n") == 0
+    assert target.read_text(encoding="utf-8") == TIMESTAMPS
+
+
+def test_the_editor_alone_does_not_drift(tmp_path):
+    """Below the CLI: the representer is registered on the class, so a bare
+    round trip through the editor has to be stable too."""
+    text = TIMESTAMPS
+    editor = yamlio.get_editor()
+    for _ in range(3):
+        text = yamlio.dumps(editor.load(text), editor)
+    assert text == TIMESTAMPS
