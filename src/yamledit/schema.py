@@ -18,6 +18,7 @@ property the bundled builds depend on.
 """
 import datetime
 import json
+import re
 
 from yamledit.yamlio import MISSING_DEPS_MSG
 
@@ -61,7 +62,14 @@ def load_schema(schema_path):
 
     if schema_path.lower().endswith((".yaml", ".yml")):
         from yamledit import yamlio
-        return to_plain(yamlio.get_editor().load(text))
+        try:
+            return to_plain(yamlio.get_editor().load(text))
+        except Exception as exc:  # noqa: BLE001 - ruamel raises several types
+            # The JSON branch below has always reported a malformed schema as
+            # a SchemaError; the YAML branch let ruamel's exception escape all
+            # the way out as a traceback.
+            raise SchemaError("schema {} is not valid YAML: {}".format(
+                schema_path, exc)) from exc
     try:
         return json.loads(text)
     except ValueError as exc:
@@ -86,3 +94,113 @@ def validate(validator, data):
     except fastjsonschema.JsonSchemaException as exc:
         return [exc.message]
     return []
+
+
+#: Segments of a concrete path: `.key` or `[3]` or `[*]`.
+_SEGMENT_RE = re.compile(r"\[([^\]]*)\]|([^.\[\]/]+)")
+
+#: How many enum values to name before it stops being a hint and starts being
+#: the schema pasted into an error.
+MAX_ENUM_SHOWN = 4
+
+
+def resolve_ref(schema, node):
+    """Follow a local `$ref` to the node it names.
+
+    Only local pointers (`#/definitions/pool`, `#/$defs/pool`) resolve; a
+    remote ref would mean fetching a URL, which this tool has no business
+    doing. Anything unresolvable comes back as an empty node, so a caller sees
+    "nothing described here" rather than a crash.
+    """
+    seen = 0
+    while isinstance(node, dict) and "$ref" in node:
+        ref = node["$ref"]
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            return {}
+        target = schema
+        for part in ref[2:].split("/"):
+            if not isinstance(target, dict) or part not in target:
+                return {}
+            target = target[part]
+        node = target
+        seen += 1
+        if seen > 20:  # a ref cycle; stop rather than spin
+            return {}
+    return node if isinstance(node, dict) else {}
+
+
+def node_at(schema, path):
+    """The schema node describing `path`, or None if it describes nothing.
+
+    Walks `properties` for a key and `items` for an index, resolving refs as it
+    goes. An index is not checked against the document - `[0]`, `[7]` and `[*]`
+    all describe the same item shape.
+    """
+    node = resolve_ref(schema, schema)
+    for index, key in _segments(path):
+        if node is None:
+            return None
+        if index:
+            node = resolve_ref(schema, node.get("items"))
+        else:
+            properties = node.get("properties")
+            if not isinstance(properties, dict) or key not in properties:
+                return None
+            node = resolve_ref(schema, properties[key])
+        if not node:
+            return None
+    return node or None
+
+
+def describe_type(node):
+    """A schema node's type as a short string, with its enum when brief."""
+    if not isinstance(node, dict):
+        return ""
+    declared = node.get("type")
+    if isinstance(declared, list):
+        text = "|".join(str(item) for item in declared)
+    elif declared:
+        text = str(declared)
+    else:
+        text = ""
+    values = node.get("enum")
+    if isinstance(values, list) and 0 < len(values) <= MAX_ENUM_SHOWN:
+        return "{} [{}]".format(
+            text, "|".join(str(value) for value in values)).strip()
+    return text
+
+
+def paths_under(schema, node, prefix, depth=6):
+    """Yield (path, type) for every descendant `node` describes.
+
+    Array items are spelled `[*]`, which is real yamlpath - so a listed path is
+    one the caller can use once an item exists, rather than a notation they
+    have to translate. Depth is bounded because a schema may describe a
+    recursive shape and this is a listing, not a proof.
+    """
+    node = resolve_ref(schema, node)
+    if not node or depth <= 0:
+        return
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        for key, child in properties.items():
+            child = resolve_ref(schema, child)
+            here = "{}.{}".format(prefix, key) if prefix else str(key)
+            yield here, describe_type(child)
+            for found in paths_under(schema, child, here, depth - 1):
+                yield found
+    items = node.get("items")
+    if isinstance(items, dict):
+        here = "{}[*]".format(prefix)
+        for found in paths_under(schema, items, here, depth - 1):
+            yield found
+
+
+def _segments(path):
+    """Split a concrete path into (is_index, key) pairs."""
+    for match in _SEGMENT_RE.finditer(path):
+        index, key = match.group(1), match.group(2)
+        if index is not None:
+            yield True, index
+        else:
+            yield False, key

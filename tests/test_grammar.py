@@ -174,13 +174,34 @@ def test_leaf_found_nowhere_keeps_the_create_advice(processor):
 
     The wording moved to the issue #28 middle case - 'hp' exists and only the
     leaf is new - but the advice, and the absence of a suggestion, are the
-    point of this test.
+    point of this test. 'hp.currnet' no longer serves as the example: issue
+    #27 gave that a fuzzy suggestion, which is the case below.
     """
     with pytest.raises(paths.PathError) as excinfo:
-        paths.resolve_for_write(processor, "hp.currnet")
+        paths.resolve_for_write(processor, "hp.zzzzzz")
     message = str(excinfo.value)
     assert "(use --create)" in message
     assert "Did you mean" not in message
+
+
+# Issue #27: an exact-leaf search cannot help when the leaf itself is the
+# typo, which was the fourth of four path failures in the reported session.
+def test_a_misspelled_leaf_gets_the_closest_real_paths(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "hp.currnet")
+    message = str(excinfo.value)
+    assert "hp.current" in message
+    assert "Did you mean" in message
+
+
+def test_a_misspelled_top_level_key_is_suggested(processor):
+    assert "'debilities'" in paths.near_miss_hint(processor, "debilites")
+
+
+def test_fuzzy_matching_does_not_reach_for_noise(processor):
+    """A strict cutoff: two-letter neighbours are not suggestions."""
+    assert paths.near_miss_hint(processor, "zp") == ""
+    assert paths.near_miss_hint(processor, "zzzzzz") == ""
 
 
 # Issue #28: parent_of answers "what would this key be added to?", and its
@@ -197,7 +218,7 @@ def test_parent_of_strips_the_last_segment():
 def test_missing_leaf_says_the_parent_exists(processor):
     """'use --create to add it' read as though the parent were missing too."""
     with pytest.raises(paths.PathError) as excinfo:
-        paths.resolve_for_write(processor, "load.currnet")
+        paths.resolve_for_write(processor, "load.zzzzzz")
     message = str(excinfo.value)
     assert "but 'load' does" in message
     assert "add a new key to it" in message

@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 from conftest import EXAMPLE_SCHEMAS, REPO_ROOT, TEMPLATES
 from yamledit import cli, yamlio
 
@@ -469,6 +471,193 @@ def test_a_literal_block_still_stores_brace_leading_text(character, run):
 
 def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
     assert run(character, script="hp -> @END\ntext\nEND\n") == 1
+
+
+# --- path discovery (issue #27) ------------------------------------------
+
+def test_paths_listing_prints_paths_without_values(character, run, capsys):
+    assert run(character, script="stats.* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "stats.str" in out
+    assert ":" not in out  # no values, so no `path: value` separator
+
+
+def test_wildcards_explore_an_unknown_shape(character, run, capsys):
+    """The point of the form: point a wildcard at what you do not know."""
+    assert run(character, script="* -> ??\n") == 0
+    top = capsys.readouterr().out.split()
+    assert "hp" in top and "gear" in top
+    # Empty containers are listed too - they are what a session-end write
+    # is looking for, and `** -> ?` cannot see them.
+    assert "debilities" in top
+
+
+def test_a_deep_search_lists_the_one_real_path(character, run, capsys):
+    assert run(character, script="**.score -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "stats.str.score" in out
+
+
+def test_listing_costs_less_than_the_values(tmp_path, run, capsys):
+    """`** -> ??` against `** -> ?`: the whole reason the form exists.
+
+    Measured on a populated document, which is the case that motivated it. On
+    a near-empty template the comparison inverts - the type column costs more
+    than the empty strings it stands in for - and that is fine: nobody is
+    trying to save context on a file with nothing in it.
+    """
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script="** -> ??\n") == 0
+    without_values = len(capsys.readouterr().out)
+    assert run(target, script="** -> ?\n") == 0
+    with_values = len(capsys.readouterr().out)
+    assert without_values * 2 < with_values
+
+
+def test_a_listing_writes_nothing(character, run):
+    before = character.read_bytes()
+    assert run(character, script="** -> ??\n") == 0
+    assert character.read_bytes() == before
+
+
+def test_a_listing_that_matches_nothing_does_not_advise_creating(
+        character, run, capsys):
+    assert run(character, script="nope.** -> ??\n") == 1
+    err = capsys.readouterr().err
+    assert "matches nothing" in err
+    assert "--create" not in err
+
+
+def test_listing_records_carry_the_op(character, run, capsys):
+    assert run(character, "--json", script="stats.str.* -> ??\n") == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    assert {r["op"] for r in records} == {"paths"}
+    assert "value" not in records[0]
+
+
+# --- listing types and schema-defined paths (issue #27) ------------------
+
+GMSECRET_SCHEMA = str(EXAMPLE_SCHEMAS / "gmsecret.schema.yaml")
+
+THIN_GMSECRET = """\
+campaign: Woundland
+session_number: 14
+fronts:
+  - name: The Hollow Reach
+    level: campaign
+pause_state:
+  location: the Sahl house
+  open_threads: []
+"""
+
+
+@pytest.fixture
+def thin(tmp_path):
+    """A gmsecret the schema describes far more of than the file holds."""
+    target = tmp_path / "thin.yaml"
+    target.write_text(THIN_GMSECRET, encoding="utf-8")
+    return target
+
+
+def test_every_listed_path_carries_its_type(thin, run, capsys):
+    assert run(thin, script="* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "campaign" in out and "string" in out
+    assert "session_number" in out and "integer" in out
+    assert "fronts" in out and "array" in out
+
+
+def test_the_schema_supplies_what_the_file_lacks(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "npcs" in out and "(schema)" in out
+    # ...and a path the file does have is never labelled as a suggestion.
+    for line in out.splitlines():
+        if line.startswith("campaign"):
+            assert "(schema)" not in line
+
+
+def test_an_empty_array_gets_its_item_shape_from_the_schema(thin, run, capsys):
+    """The session-end case: `players: []` hides what an append should look like."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="players.** -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "players[*].name" in out
+    assert "players[*].file" in out
+
+
+def test_an_enum_is_named_on_a_path_the_file_has(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="fronts[0].* -> ??\n") == 0
+    assert "[adventure|campaign]" in capsys.readouterr().out
+
+
+def test_without_a_schema_there_are_no_suggestions(thin, run, capsys):
+    assert run(thin, script="* -> ??\n") == 0
+    assert "(schema)" not in capsys.readouterr().out
+
+
+def test_an_empty_container_is_listed_not_hidden(thin, run, capsys):
+    """yamlpath cannot see `open_threads: []`; it must not vanish either way."""
+    for argv in ((), ("--schema", GMSECRET_SCHEMA)):
+        assert run(thin, *argv, script="pause_state.** -> ??\n") == 0
+        assert "pause_state.open_threads" in capsys.readouterr().out
+
+
+def test_one_level_asks_for_one_level(thin, run, capsys):
+    """`*` must not answer with the schema's entire tree (issue #29's lesson)."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "npcs" in out
+    assert "dangers[*].portents" not in out
+
+
+def test_a_missing_key_falls_back_to_the_schema(thin, run, capsys):
+    """`npcs.** -> ??` has to work *before* npcs exists - that is the point."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="players.** -> ??\n") == 0
+    assert "players[*].name" in capsys.readouterr().out
+
+
+def test_a_path_no_schema_describes_still_refuses(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="zzz.** -> ??\n") == 1
+    assert "matches nothing" in capsys.readouterr().err
+
+
+def test_a_broken_schema_is_reported_not_ignored(thin, run, tmp_path, capsys):
+    """A listing must not quietly pretend --schema was not passed.
+
+    The listing itself degrades to file-only rather than raising, but
+    finalize() still reports the schema, so the caller learns why they got no
+    suggestions instead of silently getting a worse answer. Reporting it as an
+    error at all is new: the YAML branch of load_schema used to let ruamel's
+    exception escape as a traceback, where the JSON branch had always raised
+    SchemaError.
+    """
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("this: [is not\n", encoding="utf-8")
+    assert run(thin, "--schema", str(broken), script="* -> ??\n") == 1
+    err = capsys.readouterr().err
+    assert "not valid YAML" in err
+    assert "Traceback" not in err
+
+
+def test_listing_records_carry_type_and_source(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA, "--json",
+               script="fronts[0].* -> ??\n") == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    by_path = {r["path"]: r for r in records}
+    assert by_path["fronts[0].name"]["source"] == "file"
+    assert by_path["fronts[0].name"]["type"] == "string"
+    assert by_path["fronts[0].dangers"]["source"] == "schema"
+
+
+def test_a_schema_listing_still_writes_nothing(thin, run):
+    before = thin.read_bytes()
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="** -> ??\n") == 0
+    assert thin.read_bytes() == before
 
 
 # --- output volume (issue #29) -------------------------------------------

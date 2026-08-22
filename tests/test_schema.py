@@ -123,3 +123,54 @@ def test_gmsecret_schema_closes_the_portent_shape(gmsecret, run):
 def test_gmsecret_schema_enforces_front_level_enum(gmsecret, run):
     assert run(gmsecret, "--schema", GMSECRET_SCHEMA,
                script="fronts[0].level -> epic\n") == 1
+
+
+# --- the walker behind `?? ` with --schema (issue #27) --------------------
+
+GMSECRET_YAML = EXAMPLE_SCHEMAS / "gmsecret.schema.yaml"
+
+
+def test_node_at_follows_a_ref():
+    """`hp: {$ref: '#/definitions/pool'}` has to resolve to the pool shape."""
+    schema = schema_mod.load_schema(str(CHARACTER_SCHEMA))
+    assert schema_mod.describe_type(
+        schema_mod.node_at(schema, "hp.current")) == "integer"
+
+
+def test_node_at_returns_none_for_an_undescribed_path():
+    schema = schema_mod.load_schema(str(CHARACTER_SCHEMA))
+    assert schema_mod.node_at(schema, "nope") is None
+    assert schema_mod.node_at(schema, "hp.nope") is None
+
+
+def test_an_index_describes_the_item_shape():
+    """[0], [7] and [*] all name the same schema node."""
+    schema = schema_mod.load_schema(str(GMSECRET_YAML))
+    for spelling in ("fronts[0].level", "fronts[7].level", "fronts[*].level"):
+        assert "adventure" in schema_mod.describe_type(
+            schema_mod.node_at(schema, spelling))
+
+
+def test_paths_under_spells_array_items_with_a_star():
+    schema = schema_mod.load_schema(str(GMSECRET_YAML))
+    found = dict(schema_mod.paths_under(
+        schema, schema_mod.node_at(schema, "players"), "players"))
+    assert found["players[*].name"] == "string"
+    assert found["players[*].file"] == "string"
+
+
+def test_a_list_type_is_joined():
+    schema = schema_mod.load_schema(str(GMSECRET_YAML))
+    assert schema_mod.describe_type(
+        schema_mod.node_at(schema, "regions")) == "array|object"
+
+
+def test_an_unknown_keyword_yields_nothing_rather_than_raising():
+    schema = {"type": "object", "oneOf": [{"properties": {"a": {}}}]}
+    assert list(schema_mod.paths_under(schema, schema, "")) == []
+
+
+def test_a_ref_cycle_terminates():
+    schema = {"definitions": {"loop": {"$ref": "#/definitions/loop"}},
+              "properties": {"x": {"$ref": "#/definitions/loop"}}}
+    assert list(schema_mod.paths_under(schema, schema, "")) == [("x", "")]

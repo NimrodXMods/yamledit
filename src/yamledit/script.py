@@ -27,7 +27,15 @@ SEPARATOR = "->"
 #: Value that means "read this path instead of writing it".
 READ_SENTINEL = "?"
 
+#: Value that means "list the paths this expression matches, without their
+#: values". Discovery is otherwise only possible by reading the raw file, which
+#: is the anti-pattern this tool exists to remove (issue #27) - and `** -> ?`
+#: is no answer on a populated document, where echoing every leaf value costs
+#: more than the file itself.
+PATHS_SENTINEL = "??"
+
 READ = "read"
+PATHS = "paths"
 WRITE = "write"
 
 #: `[OP]@[@][<]NAME` - the operator is optional (a bare block is an absolute
@@ -75,6 +83,9 @@ def parse(text):
         path, value = _split(stripped, number)
         if value == READ_SENTINEL:
             operations.append(Op(path, value, READ, number))
+            continue
+        if value == PATHS_SENTINEL:
+            operations.append(Op(path, value, PATHS, number))
             continue
 
         match = _BLOCK_RE.match(value)
