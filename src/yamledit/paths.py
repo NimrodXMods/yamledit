@@ -29,6 +29,46 @@ def build_processor(data):
     return Processor(ConsolePrinter(log_args), data)
 
 
+def _for_yamlpath(path):
+    """Escape `(` and `)` inside a quoted portion of `path`.
+
+    yamlpath's parser does not honour quote state when it meets `(`: in
+    `items[name="Foo (bar)"].hp` the paren opens a *collector* segment inside
+    what should be a literal search value, and the path shreds into
+    `items` / `"Foo ` / a collector / `"` / `hp`. It still "parses", so the
+    syntax check upstream of a write passes, and the failure only surfaces at
+    resolve time as a bare `NotImplementedError` (issue #17). `[`, `]` and `,`
+    are quote-aware already, and a lone `)` is harmless; only these two need
+    help.
+
+    Escaping them by hand (`[name="Foo \\(bar\\)"]`) has always worked, so the
+    fix is to do it for the caller. A backslash carries its next character
+    through untouched, which is what keeps an already-escaped path from being
+    escaped twice.
+    """
+    if "(" not in path and ")" not in path:
+        return path
+    out = []
+    quote = None
+    index = 0
+    while index < len(path):
+        char = path[index]
+        if char == "\\" and index + 1 < len(path):
+            out.append(char)
+            out.append(path[index + 1])
+            index += 2
+            continue
+        if quote is None and char in "\"'":
+            quote = char
+        elif quote == char:
+            quote = None
+        elif quote is not None and char in "()":
+            out.append("\\")
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def whitespace_hint(path):
     """Explain a path that yamlpath silently stripped the spaces out of.
 
@@ -49,7 +89,7 @@ def whitespace_hint(path):
     if " " not in path:
         return ""
     try:
-        rendered = str(YAMLPath(path))
+        rendered = str(YAMLPath(_for_yamlpath(path)))
     except YAMLPathException:
         return ""
     if " " in rendered or "\\ " in rendered:
@@ -66,9 +106,21 @@ def resolve(processor, path, mustexist=True):
     (container, key) pair a write needs - so we never re-walk the tree ourselves.
     """
     try:
-        return list(processor.get_nodes(path, mustexist=mustexist))
+        return list(processor.get_nodes(
+            _for_yamlpath(path), mustexist=mustexist))
     except YAMLPathException as exc:
         raise PathError(str(exc)) from exc
+    except NotImplementedError as exc:
+        # yamlpath raises this bare, with no message, when a segment parses
+        # into something its resolver has no branch for - so an unguarded
+        # str(exc) here is the empty string (issue #17). Never let that reach
+        # the caller: name the failure and re-prime the quoting rule, which is
+        # what the known cases have in common.
+        raise PathError(
+            "{!r} parsed into a path segment yamlpath cannot resolve; if a "
+            "search value contains punctuation, quote it inside the path, "
+            "e.g. [name=\"Foo (bar)\"], and escape a literal ( ) [ ] with a "
+            "backslash".format(path)) from exc
 
 
 def resolve_for_write(processor, path, allow_multi=False):
@@ -139,7 +191,7 @@ def invalid_path_reason(path):
     fixes the mistake, rather than only saying "not a valid YAML Path".
     """
     try:
-        len(YAMLPath(path))
+        len(YAMLPath(_for_yamlpath(path)))
     except YAMLPathException as exc:
         return _format_invalid_path(path, exc)
     return None
