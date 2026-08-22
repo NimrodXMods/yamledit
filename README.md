@@ -172,7 +172,9 @@ python yamledit.pyz --help-llm
 It needs no other arguments. A `SKILL.md` or system prompt should just tell the model to run
 that once, rather than embedding a copy of the docs that will drift.
 
-`--help` remains the normal, shorter human help.
+`--help` is the short human orientation: where operations come from, one example, a map of the
+value forms, and a pointer here. It deliberately does *not* restate the reference — one copy,
+in `--help-llm`, is the copy that gets kept true.
 
 ### Finding a path you don't know
 
@@ -182,13 +184,16 @@ tool exists to avoid:
 
 ```bash
 yamledit sheet.yaml <<'EOF'
-* -> ??                  # the top level
-current_location.** -> ??  # everything under one key
-**.prepared_spells -> ??   # find a key at any depth
+* -> ??
+current_location.** -> ??
+**.prepared_spells -> ??
 EOF
 # current_location.party.region
 # current_location.party.area
 ```
+
+`*` lists the top level, `key.**` everything under one key, and `**.name` finds a key at any
+depth.
 
 `** -> ??` lists the whole document's shape. `** -> ?` prints every *value* too, so its size
 follows what the file holds rather than how many paths it has: against long prose values a full
@@ -245,12 +250,15 @@ notation are equivalent.
 ## Value syntax
 
 Every line is `PATH -> VALUE`. The **first** ` -> ` splits the line, so later ones simply
-belong to the value: `note -> a -> b` sets the string `a -> b`. Blank lines and lines
-starting with `#` are ignored.
+belong to the value: `note -> a -> b` sets the string `a -> b`. Blank lines and lines whose
+**first** character is `#` are ignored — but there are no *trailing* comments, so
+`hp.current -> 5  # heal` sets the string `5  # heal`. Annotate around a script, never inside
+one.
 
 | Form | Effect |
 |---|---|
 | `?` | **read** this path instead of writing it |
+| `??` | **list** the paths this expression matches, with their types |
 | `+N` / `-N` | numeric delta against the current value — `hp.current -> -4` |
 | `+ITEM` | append to a list |
 | `-ITEM` | remove the first matching element from a list |
@@ -294,12 +302,14 @@ each has explicit syntax. Nothing else can overwrite a list or a mapping.
 
 ```bash
 yamledit sheet.yaml <<'EOF'
-gear -> =[]                        # empty the list
-gear -> =[sword, shield]           # replace it outright
-gear -> =@@<loadout.yaml           # replace it from a file
-hp -> ={current: 3, max: 9}        # replace a mapping
+gear -> =[]
+gear -> =[sword, shield]
+gear -> =@@<loadout.yaml
+hp -> ={current: 3, max: 9}
 EOF
 ```
+
+In order: empty the list, replace it outright, replace it from a file, replace a mapping.
 
 Without the `=`, a structured value is refused rather than stored as a string that merely
 looks like a mapping:
@@ -359,14 +369,18 @@ EOF
 ```
 
 Any numeric result at or below zero prints a `WARNING` line, so a character hitting 0 HP can't
-pass unnoticed.
+pass unnoticed. A second `WARNING` covers the opposite problem: when an edit changes a value's
+*type* but both spellings render identically — a date replaced by the string of that same date —
+the line above it would read `2026-08-22 -> 2026-08-22` and look like nothing happened, so the
+type change is named explicitly.
 
 ---
 
 ## Output and exit codes
 
 **Exit `0` on success, `1` on any failure** — and a failure always means nothing was written.
-Callers can branch on the exit code alone and never need to parse anything.
+A malformed *command line* (an unknown flag, no `FILE`) exits `2`, from argparse, before any
+script is read. Callers can branch on the exit code alone and never need to parse anything.
 
 Human output is one line per operation:
 
@@ -443,6 +457,12 @@ EOF
 # ERROR: schema validation failed: data.hp must not contain {'currnet'} properties
 #        (nothing was written)
 ```
+
+A script of only reads and `??` listings writes nothing, so there is no write for a schema to
+guard: a violation the document already had is reported as a warning *beside* the answer rather
+than as a refusal that suppresses it. That matters most for `??`, since a file that fails
+validation is exactly when you need to look inside it. A schema that won't compile is treated
+the same way on a read.
 
 JSON and YAML schema files are both accepted.
 
