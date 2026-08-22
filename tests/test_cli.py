@@ -413,6 +413,27 @@ def test_yaml_file_clobbers_a_list(character, run, tmp_path):
     assert load(character)["gear"] == ["sword", "shield"]
 
 
+def test_yaml_file_of_the_wrong_shape_is_refused(character, run, tmp_path, capsys):
+    """Issue #21: a mapping document must not silently replace a list."""
+    source = tmp_path / "front.yaml"
+    source.write_text("name: The Hollow Reach\nlevel: campaign\n", encoding="utf-8")
+    before = character.read_bytes()
+    assert run(character, script="gear -> =@@<{}\n".format(source)) == 1
+    assert "top level is a mapping" in capsys.readouterr().err
+    assert character.read_bytes() == before
+
+
+def test_appending_a_yaml_file_that_is_a_list_is_refused(character, run, tmp_path,
+                                                         capsys):
+    """Issue #21: + appends one item, so a list document is a replace, not this."""
+    source = tmp_path / "loadout.yaml"
+    source.write_text("- sword\n- shield\n", encoding="utf-8")
+    assert run(character, script="gear -> +@@<{}\n".format(source)) == 1
+    err = capsys.readouterr().err
+    assert "nest the whole document" in err
+    assert "=@@<FILE" in err
+
+
 def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
     assert run(character, script="hp -> @END\ntext\nEND\n") == 1
 

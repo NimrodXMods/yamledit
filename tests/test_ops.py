@@ -117,6 +117,42 @@ def test_payload_clobbers_a_collection():
     assert edit.new == {"b": 2}
 
 
+# Issue #21: a payload comes from a separate document, which is where a caller
+# loses track of its top-level shape. A mismatch against a collection target
+# used to land silently - the list became a mapping, or the whole document
+# became one nested element - reported as success in an echo far too long to
+# eyeball. Both shapes are now refused.
+def test_clobbering_a_list_with_a_mapping_payload_is_refused():
+    with pytest.raises(ops.OpError, match="top level is a mapping"):
+        ops.plan(["a", "b"], "=", "dangers", payload={"name": "front"})
+
+
+def test_clobbering_a_mapping_with_a_list_payload_is_refused():
+    with pytest.raises(ops.OpError, match="top level is a list"):
+        ops.plan({"a": 1}, "=", "hp", payload=[{"name": "front"}])
+
+
+def test_appending_a_list_payload_to_a_list_is_refused():
+    with pytest.raises(ops.OpError, match="nest the whole document"):
+        ops.plan(["a"], "+", "dangers", payload=[{"name": "one"}])
+
+
+def test_matching_payload_shapes_still_clobber():
+    """The guard is about mismatches only; the correct shapes are untouched."""
+    assert ops.plan(["a"], "=", "gear", payload=["b", "c"]).new == ["b", "c"]
+    assert ops.plan({"a": 1}, "=", "hp", payload={"b": 2}).new == {"b": 2}
+
+
+def test_inline_clobber_can_still_restructure():
+    """An inline value states the new shape in the script, so it stays legal."""
+    assert ops.plan(["a"], "={b: 1}", "gear").new == {"b": 1}
+    assert ops.plan({"a": 1}, "=[x]", "gear").new == ["x"]
+
+
+def test_payload_onto_a_scalar_is_not_a_type_flip():
+    assert ops.plan("text", "=", "note", payload={"a": 1}).new == {"a": 1}
+
+
 def test_bare_payload_is_an_absolute_set():
     edit = ops.plan("old", "", "note", payload="new text")
     assert edit.new == "new text"
