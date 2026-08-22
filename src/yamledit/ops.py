@@ -150,6 +150,8 @@ def plan(old_value, raw_value, path_label, payload=None):
     if raw_value.startswith(CLOBBER_PREFIX):
         new_value = (payload if payload is not None
                      else parse_item(strip_clobber(raw_value)))
+        if payload is not None:
+            _refuse_payload_type_flip(old_value, payload, path_label)
         return Edit(path_label, old_value, new_value,
                     _zero_warning(new_value, path_label), op=OP_SET)
 
@@ -193,6 +195,35 @@ def plan(old_value, raw_value, path_label, payload=None):
                 _zero_warning(new_value, path_label), op=op)
 
 
+def _refuse_payload_type_flip(old_value, payload, path_label):
+    """Refuse a block/file payload whose top level is the wrong shape (issue #21).
+
+    A payload arrives from a whole separate document, which is exactly where a
+    caller loses track of its top-level shape: pass a file holding a mapping
+    where the target is a list and the list quietly becomes a mapping, reported
+    as a success whose echo is thousands of characters of dense YAML. Nothing
+    downstream catches it - an open schema validates the wrong shape happily -
+    so the shape contract is enforced here.
+
+    Only payloads are refused. An inline `={{a: 1}}` states the new shape right
+    there in the script, so a deliberate restructure keeps a way through.
+    """
+    if isinstance(old_value, list) and isinstance(payload, dict):
+        raise OpError(
+            "{!r} is a list, but the block/file top level is a mapping; a "
+            "whole document of the wrong shape would replace the list "
+            "silently. Give a file whose top level is a list (- item per "
+            "line), or state the restructure inline with {} -> ={{k: v}}"
+            .format(path_label, path_label))
+    if isinstance(old_value, dict) and isinstance(payload, list):
+        raise OpError(
+            "{!r} is a mapping, but the block/file top level is a list; a "
+            "whole document of the wrong shape would replace the mapping "
+            "silently. Give a file whose top level is a mapping (key: value "
+            "per line), or state the restructure inline with {} -> =[item]"
+            .format(path_label, path_label))
+
+
 def _zero_warning(value, path_label):
     """Callers rely on being told when a number crosses zero."""
     if _is_number(value) and value <= 0:
@@ -208,6 +239,18 @@ def _plan_list_op(old_value, raw_value, path_label, payload=None):
 
     op, item_raw = raw_value[0], raw_value[1:]
     if payload is not None:
+        if op == "+" and isinstance(payload, list):
+            # The document being appended is already a list, so the caller
+            # almost certainly means its items, not one nested list as a single
+            # element - the silent nesting reported in issue #21. Splicing
+            # instead would be a guess; refusing names both readings.
+            raise OpError(
+                "{!r} is a list and the block/file top level is also a list; "
+                "+ appends ONE item, which would nest the whole document as a "
+                "single element. To replace the list with it use ={}, or "
+                "append its items one +ITEM per line (a genuinely nested list "
+                "item is {} -> +[a, b] inline)".format(
+                    path_label, raw_value[1:] or "@@<FILE", path_label))
         item = payload
     else:
         if not item_raw:
