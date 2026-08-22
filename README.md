@@ -193,6 +193,26 @@ EOF
 `** -> ??` lists the whole document's shape. Note the difference from `** -> ?`, which prints
 every *value* too — on a populated file that costs more than reading the file itself.
 
+Each path carries its type. With `--schema`, the listing also covers what the file *may* hold
+but doesn't yet — which is the other half of "I don't know the path", since an empty `npcs: []`
+otherwise hides the item shape an append needs:
+
+```bash
+yamledit gmsecret.yaml --schema gmsecret.schema.yaml <<'EOF'
+fronts[0].* -> ??
+EOF
+# fronts[0].name     string
+# fronts[0].level    string [adventure|campaign]
+# fronts[0].stakes   array  (schema)
+# fronts[0].dangers  array  (schema)
+```
+
+`(schema)` marks a path the schema defines and the file lacks; array items are spelled `[*]`,
+which is a usable path once an item exists. A key no schema defines is visibly not part of this
+document type — the cheapest way to notice you're editing the wrong file. If the path resolves
+to nothing at all, the schema's answer is given instead of an error, so `npcs.** -> ??` works
+before `npcs` exists.
+
 When a path does miss, the error names the closest real paths: an exact match on the leaf key
 first (`cleric_spellcasting.prepared_spells` → `class_specifics.cleric_spellcasting.prepared_spells`),
 and failing that the nearest spelling (`campaign_name` → `campaign`).

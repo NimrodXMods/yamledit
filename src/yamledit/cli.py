@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 
 from yamledit import (
@@ -182,18 +183,218 @@ def read_op(processor, op, file):
     } for node in matches]
 
 
-def paths_op(processor, op, file):
-    """Resolve one `PATH -> ??` into path-only records.
+def paths_op(args, processor, op):
+    """Resolve one `PATH -> ??` into path records, with types.
 
     Same resolution as a read, minus the values. That is the whole point: a
     caller who does not know the shape can point a wildcard at it and get back
     the addresses alone, instead of the document.
+
+    With --schema, the answer also covers what the file does not have yet. Two
+    of the reported path failures were not "where is this key" but "what may I
+    write here": an empty `npcs: []` shows one line and hides the item shape an
+    append needs, and a key no schema defines is visibly not part of this
+    document type at all (issue #27).
     """
-    matches = _resolve_read(processor, op, file, _no_paths_message)
-    return [{
-        "op": OP_PATHS,
-        "path": paths.describe(node, op.path),
-    } for node in matches]
+    schema_doc = _schema_document(args)
+    try:
+        matches = _resolve_read(processor, op, args.file, _no_paths_message)
+    except paths.PathError:
+        # Nothing resolved - but the reason may be that the key does not exist
+        # *yet*, which is exactly when a caller needs the schema's answer.
+        records = _schema_records(
+            schema_doc, _literal_prefix(op.path), set(),
+            depth=6 if "**" in op.path else 1)
+        if not records:
+            raise
+        return records
+
+    records = []
+    present = set()
+    for node in matches:
+        path = paths.describe(node, op.path)
+        present.add(path)
+        records.append({
+            "op": OP_PATHS,
+            "path": path,
+            "type": _typed(schema_doc, path, paths.value_of(node)),
+            "source": "file",
+        })
+    records.extend(_empty_collections(processor, matches, op, present))
+    records.extend(
+        _schema_additions(schema_doc, processor, matches, op, present))
+    return records
+
+
+def _empty_collections(processor, matches, op, present):
+    """List empty containers under what matched - yamlpath cannot see them.
+
+    Deep traversal yields value-bearing leaves only, so `open_threads: []`
+    appears in neither the matches nor, being present in the document, the
+    schema additions. Without this it would vanish from a listing entirely,
+    which is worse than either: it exists, and it is where the next write is
+    going.
+    """
+    entries = paths.document_entries(processor)
+    records = []
+    for anchor in _anchors(matches, op):
+        for path, value in entries.items():
+            if path in present or not _under(path, anchor, op):
+                continue
+            if isinstance(value, (dict, list)) and not value:
+                present.add(path)
+                records.append({
+                    "op": OP_PATHS,
+                    "path": path,
+                    "type": _value_type(value),
+                    "source": "file",
+                })
+    return records
+
+
+def _under(path, anchor, op):
+    """True when `path` sits beneath `anchor`, within the expression's reach."""
+    if anchor and not path.startswith(anchor + "."):
+        return False
+    rest = path[len(anchor) + 1:] if anchor else path
+    return "**" in op.path or ("." not in rest and "[" not in rest)
+
+
+def _anchors(matches, op):
+    """The containers a listing should look inside: a matched container, or
+    the parent of a matched leaf."""
+    anchors = []
+    for node in matches:
+        path = paths.describe(node, op.path)
+        value = paths.value_of(node)
+        anchor = path if isinstance(value, (dict, list)) else paths.parent_of(path)
+        if anchor not in anchors:
+            anchors.append(anchor)
+    return anchors
+
+
+def _shape_of(path):
+    """A path with concrete indices generalised: `cast[0].name` -> `cast[*].name`.
+
+    Presence is judged by shape, not by string. Having `cast[0].name` in the
+    file already tells the caller what an item looks like, so repeating it from
+    the schema as `cast[*].name` is noise, and two anchors that differ only by
+    index would otherwise each contribute a copy of the same subtree.
+    """
+    return re.sub(r"\[\d+\]", "[*]", path)
+
+
+def _schema_additions(schema_doc, processor, matches, op, present):
+    """Schema-defined descendants of what resolved, that the file lacks.
+
+    Anchored to the document deliberately: yamlpath still resolves the
+    expression, so searches, slices and collectors keep working in a listing,
+    and the schema only ever fills in beneath what that found.
+    """
+    if schema_doc is None:
+        return []
+    anchors = _anchors(matches, op)
+    # The expression says how far to look. `* -> ??` asked for one level, so
+    # answering it with the whole schema tree would be the output flood of
+    # issue #29 arriving by way of discovery.
+    depth = 6 if "**" in op.path else 1
+    # Seeded from the whole document, not just what this expression matched:
+    # a key the file has is never a schema suggestion, even when the listing
+    # did not happen to reach it.
+    seen = {_shape_of(path) for path in present}
+    seen.update(_shape_of(path) for path in paths.document_paths(processor))
+    records = []
+    for anchor in anchors:
+        records.extend(_schema_records(schema_doc, anchor, seen, depth))
+    return records
+
+
+def _schema_records(schema_doc, anchor, seen, depth=6):
+    """Path records from the schema subtree at `anchor`, minus what is known.
+
+    `seen` is shared across anchors and updated as it goes, so a shape is
+    listed once however many anchors describe it.
+    """
+    if schema_doc is None:
+        return []
+    node = (schema_doc if anchor == ""
+            else schema_mod.node_at(schema_doc, anchor))
+    if node is None:
+        return []
+    records = []
+    for path, kind in schema_mod.paths_under(
+            schema_doc, node, anchor, depth=depth):
+        shape = _shape_of(path)
+        if shape in seen:
+            continue
+        seen.add(shape)
+        records.append({
+            "op": OP_PATHS,
+            "path": path,
+            "type": kind,
+            "source": "schema",
+        })
+    return records
+
+
+def _schema_document(args):
+    """The raw schema for a listing, or None.
+
+    Loaded lazily and forgivingly: finalize() is where a bad schema is
+    reported, and failing a listing here would move that error to a line that
+    writes nothing. Loaded per listing rather than cached - a script has few
+    of them and the file is small.
+    """
+    if not getattr(args, "schema", None):
+        return None
+    try:
+        return schema_mod.load_schema(args.schema)
+    except Exception:  # noqa: BLE001 - validation reports the real problem
+        return None
+
+
+def _literal_prefix(path):
+    """The leading segments of `path` before any wildcard or search."""
+    kept = []
+    for segment in path.replace("/", ".").split("."):
+        if not segment or "*" in segment or "[" in segment:
+            break
+        kept.append(segment)
+    return ".".join(kept)
+
+
+def _typed(schema_doc, path, value):
+    """The value's own type, plus the schema's enum where there is one.
+
+    The type comes from the document - it is what is actually there - but a
+    closed set of allowed values is worth carrying over, since it is the
+    difference between knowing a field is a string and knowing which strings
+    it will accept.
+    """
+    kind = _value_type(value)
+    if schema_doc is None:
+        return kind
+    described = schema_mod.describe_type(schema_mod.node_at(schema_doc, path))
+    if "[" in described:
+        return "{} {}".format(kind, described[described.index("["):])
+    return kind
+
+
+def _value_type(value):
+    """The document's own name for a value's type."""
+    if isinstance(value, bool):  # bool is an int subclass; check it first
+        return "boolean"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if value is None:
+        return "null"
+    return "string"
 
 
 def _no_paths_message(processor, path, file):
@@ -293,7 +494,7 @@ def _apply_one(args, processor, op, fresh=()):
         return read_op(processor, op, args.file)
 
     if op.kind == script_mod.PATHS:
-        return paths_op(processor, op, args.file)
+        return paths_op(args, processor, op)
 
     raw_value = op.value
     try:
@@ -446,6 +647,28 @@ MAX_SHOWN = 160
 MAX_ITEM_SHOWN = 60
 
 
+#: Widest path a listing will pad its type column out to. Past this one
+#: monstrous path would indent every other line off the screen.
+MAX_PATH_COLUMN = 44
+
+
+def _path_column(records):
+    """Width to pad listed paths to, so the type column lines up."""
+    widths = [len(r["path"]) for r in records if r["op"] == OP_PATHS]
+    return min(max(widths, default=0), MAX_PATH_COLUMN)
+
+
+def _paths_line(record, width):
+    """`PATH  TYPE  (schema)` - no colon, so a listing is not a read."""
+    line = record["path"].ljust(width)
+    kind = record.get("type") or ""
+    if kind:
+        line = "{}  {}".format(line, kind)
+    if record.get("source") == "schema":
+        line = "{}  (schema)".format(line.rstrip() if not kind else line)
+    return line.rstrip()
+
+
 def _render_value(value):
     """The human-output rendering of one value, summarised when oversized."""
     text = str(value)
@@ -512,9 +735,10 @@ def report(results, args):
         return
 
     prefix = "[dry-run] " if args.dry_run else ""
+    width = _path_column(records)
     for record in records:
         if record["op"] == OP_PATHS:
-            print(record["path"])
+            print(_paths_line(record, width))
             continue
         if record["op"] == OP_READ:
             # Never abbreviated: a read is an explicit request for the value,

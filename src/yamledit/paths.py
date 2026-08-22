@@ -189,29 +189,45 @@ def _paths_for_keys(known, keys, suffix, path, limit):
     return candidates
 
 
-def _key_index(processor):
-    """Map every key name in the document to the paths that spell it.
+def document_entries(processor):
+    """Every path in the document, mapped to the value at it.
 
     Walked directly rather than queried as `**`, because yamlpath's deep
     traversal yields only value-bearing leaves: an empty `debilities: []` is
-    invisible to it. Empty containers are exactly what a caller is looking for
-    when they go to add the session's first bond, so a suggestion index that
-    cannot see them is missing its best cases (issue #27).
+    invisible to it. Those are exactly the paths that matter here - both for
+    suggesting a key that exists but is empty (issue #27), and for answering
+    "does this already exist?" about one.
     """
-    known = {}
+    found = {}
 
     def walk(node, prefix):
         if isinstance(node, dict):
             for key, value in node.items():
-                name = str(key)
-                here = "{}.{}".format(prefix, name) if prefix else name
-                known.setdefault(name, []).append(here)
+                here = "{}.{}".format(prefix, key) if prefix else str(key)
+                found[here] = value
                 walk(value, here)
         elif isinstance(node, list):
             for index, value in enumerate(node):
-                walk(value, "{}[{}]".format(prefix, index))
+                here = "{}[{}]".format(prefix, index)
+                found[here] = value
+                walk(value, here)
 
     walk(getattr(processor, "data", None), "")
+    return found
+
+
+def document_paths(processor):
+    """Every path the document contains, containers and empty ones included."""
+    return set(document_entries(processor))
+
+
+def _key_index(processor):
+    """Map every key name in the document to the paths that spell it."""
+    known = {}
+    for path in document_entries(processor):
+        _, key, _ = _split_last_segment(path)
+        if key:
+            known.setdefault(key, []).append(path)
     return known
 
 
