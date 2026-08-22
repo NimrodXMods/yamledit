@@ -1,19 +1,20 @@
 # yamledit
 
-Targeted, low-token edits to YAML files from the command line, with the full YAML Path
-query grammar and writes that don't destroy your file.
+This is very similar to an `ed` line editor for yaml files, but its made for use by LLMs
+rather than humans.
 
-Software for LLMs, by LLMs. (Well ok so they needed some human assistance.)
+## Design Issues
 
-It is built to be driven by an LLM agent. That shapes two things:
-
-- **Output is terse and parseable.** One line per edit, or `--json` for a structured payload.
-- **Guards are aggressive.** The expensive failure is not a few extra tokens, it's a silently
-  wrong write to a state file that nobody notices for three sessions. Ambiguous edits are
+- **Output is terse and parseable.** One line per edit to keep things simple and more similae
+  to how LLMs are already trained.
+- **Guards are aggressive.** The expensive failure is a silently
+  wrong write to a state file that nobody notices. Ambiguous edits are
   refused rather than guessed at.
 
 It ships as a **single self-contained file** carrying every dependency, so it runs anywhere
-there is a Python interpreter — no `pip install`, no virtualenv, no per-session setup.
+there is a Python interpreter — no `pip install`, no virtualenv, no per-session setup. This is
+because the typical LLM's VM sandbox has a python interpreter, but the sandbox also typically
+doesnt allow installation of new modules.
 
 ---
 
@@ -32,11 +33,13 @@ EOF
 
 ### Why stdin
 
-Because the shell is the problem. Passing edits as arguments means every value has to survive
-shell quoting *and* yamledit's value grammar *and* YAML escaping, all at once — and prose with
-an apostrophe, an em-dash or a `$` in it loses that fight. Inside a **quoted** heredoc
-(`<<'EOF'`) the shell expands nothing at all, so there is one grammar to learn and nothing,
-anywhere, needs escaping.
+Originally I tried a version where the edit syntax was passed via argv, but this means that
+every value has to survive shell quoting *and* yamledit's value grammar *and* YAML escaping,
+all at once. Prose with an apostrophe, an em-dash or a `$` in it creates a mess.
+
+Inside a **quoted** heredoc (`<<'EOF'`) the shell expands nothing at all, so there is one
+grammar to learn and nothing needs escaping. Beyond that, ive attempted to design everything to
+confuse LLMs as little as possible.
 
 ## Running it
 
@@ -498,8 +501,6 @@ build.py             produces dist/yamledit.pyz and dist/yamledit.py
 tests/               suite, plus small fixture schemas in tests/schemas/
 example_assets/      example templates and example (non-canonical) schemas
 ```
-
-See [CLAUDE.md](CLAUDE.md) for architecture notes and the design constraints behind them.
 
 ## Dependencies
 
