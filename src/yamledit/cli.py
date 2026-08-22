@@ -403,6 +403,12 @@ def _value_type(value):
         return "number"
     if value is None:
         return "null"
+    if yamlio.is_temporal(value):
+        # Checked before the string fallback, and by class rather than by the
+        # `datetime` -> `date` isinstance ordering the obvious version reaches
+        # for: ruamel's date-only scalar subclasses datetime, so that ordering
+        # would label every date a timestamp (issue #41).
+        return "date" if yamlio.is_date_only(value) else "timestamp"
     return "string"
 
 
@@ -534,14 +540,41 @@ def _apply_one(args, processor, op, fresh=()):
             _remember_fresh(fresh, node.node[-1])
         elif edit.op == ops.OP_SET:
             _remember_fresh(fresh, edit.new)
+        old_plain = schema_mod.to_plain(edit.old)
+        new_plain = schema_mod.to_plain(edit.new)
         records.append({
             "op": edit.op,
             "path": edit.path,
-            "old": schema_mod.to_plain(edit.old),
-            "new": schema_mod.to_plain(edit.new),
-            "warning": edit.warning,
+            "old": old_plain,
+            "new": new_plain,
+            "warning": edit.warning or _silent_change_warning(
+                edit, old_plain, new_plain),
         })
     return records
+
+
+def _silent_change_warning(edit, old_plain, new_plain):
+    """Refuse to let a write that changed the document print `X -> X`.
+
+    Reported as a warning rather than a refusal: the write is legitimate, and
+    the only thing wrong with it was that the report gave a caller no reason to
+    look (issue #40). Two values of different types can render identically -
+    a date and the string spelling of that date being the case that prompted
+    this - and a line reading `2026-08-22 -> 2026-08-22` says nothing happened
+    while the file says otherwise.
+    """
+    old_type, new_type = _value_type(edit.old), _value_type(edit.new)
+    if old_type == new_type:
+        return None
+    # Compared as the report will print them, not as the document holds them:
+    # a date str()s to `2026-08-22 00:00:00` and would look distinct from its
+    # own spelling, hiding exactly the collision this exists to catch.
+    if _render_value(old_plain) != _render_value(new_plain):
+        # The types differ but so does the text, so the line already shows it.
+        return None
+    return (
+        "{} changed type ({} -> {}); the values print the same but the "
+        "document changed".format(edit.path, old_type, new_type))
 
 
 def _with_line(line, exc):

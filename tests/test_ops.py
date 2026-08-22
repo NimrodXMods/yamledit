@@ -208,3 +208,49 @@ def test_is_delta_distinguishes_numbers_from_dashed_items():
     assert ops.is_delta("+1.5")
     assert not ops.is_delta("-rations")
     assert not ops.is_delta("torch")
+
+
+# --- temporal type preservation (issue #40) ------------------------------
+
+def _dated(text):
+    from yamledit import yamlio
+    return yamlio.get_editor().load("v: {}\n".format(text))["v"]
+
+
+def test_a_date_target_keeps_its_type():
+    from yamledit import yamlio
+    assert yamlio.is_date_only(
+        ops.plan(_dated("2026-08-22"), "2027-01-31", "p").new)
+
+
+def test_a_timestamp_target_keeps_its_type():
+    from yamledit import yamlio
+    new = ops.plan(_dated("2026-08-22T04:00:00"), "2027-01-31T09:00:00", "p").new
+    assert yamlio.is_temporal(new) and not yamlio.is_date_only(new)
+
+
+def test_a_date_is_not_forced_onto_a_timestamp_target():
+    """Mismatched precision stays a string rather than inventing a midnight."""
+    assert ops.plan(_dated("2026-08-22T04:00:00"), "2027-01-31", "p").new \
+        == "2027-01-31"
+
+
+def test_a_non_date_target_is_untouched():
+    assert ops.plan("hello", "2026-08-22", "p").new == "2026-08-22"
+
+
+def test_unparseable_text_on_a_date_target_stays_a_string():
+    assert ops.plan(_dated("2026-08-22"), "tomorrow", "p").new == "tomorrow"
+
+
+def test_clobber_onto_a_date_also_keeps_the_type():
+    from yamledit import yamlio
+    assert yamlio.is_date_only(
+        ops.plan(_dated("2026-08-22"), "=2027-01-31", "p").new)
+
+
+def test_a_payload_is_left_as_the_string_it_is():
+    """The escape hatch: literal text never becomes a date."""
+    from yamledit import yamlio
+    edit = ops.plan(_dated("2026-08-22"), "", "p", payload="2027-01-31")
+    assert not yamlio.is_temporal(edit.new)

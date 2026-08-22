@@ -1024,3 +1024,94 @@ def test_an_empty_exception_message_never_reaches_the_caller(
     err = capsys.readouterr().err
     assert "NotImplementedError" in err
     assert "ERROR:  " not in err
+
+
+# --- dates and timestamps (issues #40, #41) ------------------------------
+
+#: Every temporal spelling YAML distinguishes, plus a lookalike string. `zoned`
+#: is deliberately `Z` rather than an offset: ruamel shifts an offset-zoned
+#: stamp by its own offset on every save, untouched keys included, so a fixture
+#: using one would be testing that upstream bug rather than these.
+DATES = (
+    "d_date: 2026-08-22\n"
+    "d_stamp: 2026-08-22T04:00:00\n"
+    "d_zoned: 2026-08-22T04:00:00Z\n"
+    "d_text: not-a-date\n"
+)
+
+
+@pytest.fixture
+def dated(tmp_path):
+    target = tmp_path / "dated.yaml"
+    target.write_text(DATES, encoding="utf-8")
+    return target
+
+
+def test_read_gives_a_date_the_documents_spelling(dated, run, capsys):
+    """`.isoformat()` invented a midnight a date-only scalar never had."""
+    assert run(dated, script="d_date -> ?\n") == 0
+    assert capsys.readouterr().out.strip() == "2026-08-22"
+
+
+def test_read_keeps_the_zone(dated, run, capsys):
+    """ruamel parks the zone off tzinfo, where isoformat() cannot see it."""
+    assert run(dated, script="d_zoned -> ?\n") == 0
+    assert capsys.readouterr().out.strip() == "2026-08-22T04:00:00Z"
+
+
+def test_writing_a_read_value_back_changes_nothing(dated, run):
+    """The whole of issue #40: read, write back, file is byte-identical."""
+    before = dated.read_text(encoding="utf-8")
+    assert run(dated, script=(
+        "d_date -> 2026-08-22\n"
+        "d_stamp -> 2026-08-22T04:00:00\n"
+        "d_zoned -> 2026-08-22T04:00:00Z\n")) == 0
+    assert dated.read_text(encoding="utf-8") == before
+
+
+def test_write_back_keeps_the_date_type(dated, run):
+    assert run(dated, script="d_date -> 2027-01-31\n") == 0
+    assert yamlio.is_date_only(load(dated)["d_date"])
+
+
+def test_a_date_field_still_takes_a_non_date(dated, run):
+    """Type preservation only fires where the text parses as the same type."""
+    assert run(dated, script="d_date -> tomorrow\n") == 0
+    assert load(dated)["d_date"] == "tomorrow"
+
+
+def test_a_string_field_is_not_turned_into_a_date(dated, run):
+    """The value grammar gained no date literal; only the target's type counts."""
+    assert run(dated, script="d_text -> 2026-08-22\n") == 0
+    assert load(dated)["d_text"] == "2026-08-22"
+    assert not yamlio.is_temporal(load(dated)["d_text"])
+
+
+def test_literal_payload_still_forces_a_string(dated, run):
+    """The documented escape hatch for genuinely wanting a string."""
+    assert run(dated, script="d_date -> @END\n2026-08-22\nEND\n") == 0
+    assert not yamlio.is_temporal(load(dated)["d_date"])
+
+
+def test_a_type_change_is_never_reported_as_a_no_op(dated, run, capsys):
+    """`2026-08-22 -> 2026-08-22` while the document changed (issue #40)."""
+    assert run(dated, script="d_date -> @END\n2026-08-22\nEND\n") == 0
+    out = capsys.readouterr().out
+    assert "d_date  2026-08-22 -> 2026-08-22" in out
+    assert "WARNING: d_date changed type (date -> string)" in out
+
+
+def test_a_true_no_op_stays_quiet(dated, run, capsys):
+    assert run(dated, script="d_date -> 2026-08-22\n") == 0
+    assert "changed type" not in capsys.readouterr().out
+
+
+def test_listing_types_dates_and_timestamps(dated, run, capsys):
+    """`??` called every one of these `string` (issue #41)."""
+    assert run(dated, script="* -> ??\n") == 0
+    lines = dict(
+        line.split(None, 1) for line in capsys.readouterr().out.splitlines())
+    assert lines["d_date"].strip() == "date"
+    assert lines["d_stamp"].strip() == "timestamp"
+    assert lines["d_zoned"].strip() == "timestamp"
+    assert lines["d_text"].strip() == "string"
