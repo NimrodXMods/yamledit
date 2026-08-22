@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from conftest import REPO_ROOT, TEMPLATES
-from yamledit import yamlio
+from yamledit import cli, yamlio
 
 
 def load(path):
@@ -563,3 +563,28 @@ def test_json_script_error_output(character, run, capsys):
     assert run(character, "--json", script="broken line\n") == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
+
+
+def test_parens_in_quoted_search_value_end_to_end(tmp_path, run, capsys):
+    """Issue #17: this failed with a completely empty error message."""
+    doc = tmp_path / "t2.yaml"
+    doc.write_text(
+        "items:\n  - name: Foo (bar)\n    hp: 1\n", encoding="utf-8")
+    assert run(doc, script='items[name="Foo (bar)"].hp -> 9\n') == 0
+    assert load(doc)["items"][0]["hp"] == 9
+    capsys.readouterr()
+    assert run(doc, script='items[name="Foo (bar)"].hp -> ?\n') == 0
+    assert capsys.readouterr().out.strip() == "9"
+
+
+def test_an_empty_exception_message_never_reaches_the_caller(
+        character, run, capsys, monkeypatch):
+    """Issue #17: a bare `raise` must not print `ERROR:  (nothing was...)`."""
+    def boom(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(cli.paths, "resolve_for_write", boom)
+    assert run(character, script="xp -> 5\n") == 1
+    err = capsys.readouterr().err
+    assert "NotImplementedError" in err
+    assert "ERROR:  " not in err

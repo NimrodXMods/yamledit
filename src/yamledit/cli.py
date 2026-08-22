@@ -129,6 +129,17 @@ def build_parser():
 OP_READ = "read"
 
 
+def _describe(exc):
+    """Text for an exception, never empty.
+
+    An exception raised bare (`raise NotImplementedError`) stringifies to "",
+    and interpolating that produced `ERROR:  (nothing was written)` - a failure
+    report with no failure in it, which reads as "the tool is broken" rather
+    than naming a fixable mistake (issue #17). Any message beats none.
+    """
+    return str(exc).strip() or "unexpected {}".format(type(exc).__name__)
+
+
 def fail(message, use_json):
     if use_json:
         json.dump({"ok": False, "error": message}, sys.stdout, indent=2)
@@ -233,7 +244,7 @@ def _apply_one(args, processor, op):
 
 def _with_line(line, exc):
     """Ensure an apply-loop error is prefixed with `line N:` (issue #12)."""
-    text = str(exc)
+    text = _describe(exc)
     if text.startswith("line "):
         return exc
     return type(exc)("line {}: {}".format(line, text))
@@ -369,9 +380,11 @@ def run_script(args, data, processor, operations):
     try:
         records = apply_ops(args, processor, operations)
     except (paths.PathError, ops.OpError) as exc:
-        return fail("{} (nothing was written)".format(exc), args.json)
+        return fail(
+            "{} (nothing was written)".format(_describe(exc)), args.json)
     except Exception as exc:  # noqa: BLE001 - any failure must abort the batch
-        return fail("{} (nothing was written)".format(exc), args.json)
+        return fail(
+            "{} (nothing was written)".format(_describe(exc)), args.json)
 
     return finalize(args, data, records)
 
@@ -389,7 +402,7 @@ def finalize(args, data, records):
             validator = schema_mod.compile_schema(args.schema)
         except schema_mod.SchemaError as exc:
             return fail(
-                "{} (nothing was written)".format(exc), args.json)
+                "{} (nothing was written)".format(_describe(exc)), args.json)
         violations = schema_mod.validate(validator, data)
         if violations and args.schema_mode == "error":
             return fail(
