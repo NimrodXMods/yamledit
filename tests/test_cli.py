@@ -614,6 +614,42 @@ def test_one_level_asks_for_one_level(thin, run, capsys):
     assert "dangers[*].portents" not in out
 
 
+def test_a_sibling_record_does_not_hide_a_suggestion(tmp_path, run, capsys):
+    """One front having an impulse says nothing about whether another does.
+
+    Found by driving a campaign through several sessions rather than by a unit
+    test: shape-based de-duplication is right for a `[*]` candidate, where any
+    one real item demonstrates the shape, and wrong for a concrete one, where
+    it suppressed exactly the "what may I write here" the listing is for.
+    """
+    target = tmp_path / "two.yaml"
+    target.write_text("""\
+campaign: X
+session_number: 1
+fronts:
+  - name: Full
+    level: adventure
+    dangers: [{name: A, type: t, impulse: to spread}]
+  - name: Sparse
+    level: adventure
+    dangers: [{name: B, type: t}]
+""", encoding="utf-8")
+    assert run(target, "--schema", GMSECRET_SCHEMA,
+               script="fronts[1].dangers[0].* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "fronts[1].dangers[0].impulse" in out
+    assert "(schema)" in out
+
+
+def test_a_present_item_does_not_get_a_star_duplicate(thin, run, capsys):
+    """The de-duplication the above must not undo."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="fronts[0].** -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "fronts[0].name" in out
+    assert "fronts[*].name" not in out
+
+
 def test_a_missing_key_falls_back_to_the_schema(thin, run, capsys):
     """`npcs.** -> ??` has to work *before* npcs exists - that is the point."""
     assert run(thin, "--schema", GMSECRET_SCHEMA,
