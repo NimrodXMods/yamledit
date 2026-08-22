@@ -20,7 +20,8 @@ INVOCATION
   quoted heredoc:
 
     yamledit FILE [flags] <<'EOF'
-    PATH -> VALUE
+    PATH -> VALUE      # write
+    PATH -> ?          # read
     EOF
 
   The quotes around EOF matter: they stop the shell touching the text, so
@@ -93,6 +94,10 @@ BLOCKS AND FILES - for multi-line text, or anything structured
   The sigil picks the flavour, '<' picks the source, and '<' is the ONLY thing
   that means "read a file". All four combine with + - and =:
     notes -> @END          gear -> +@@<item.yaml     gear -> =@@<loadout.yaml
+  SHAPE CONTRACT for @@ (parsed) against a collection: = needs the document's
+  top level to match the target - a list for a list, a mapping for a mapping -
+  and + appends ONE item, so a list-of-items document is a replace (=), not an
+  append. A mismatch is refused, never wrapped or flattened.
   A literal block is the answer to any awkward value: its body is stored exactly
   as written - colons, quotes, blank lines, '#' - and written back as a `|`
   block scalar.
@@ -101,7 +106,10 @@ RULES THAT CAUSE REFUSAL (all exit 1)
   Path matches >1 node on a write        -> pass --all
   Path does not exist                    -> pass --create (absolute set only;
                                             a delta or +ITEM has nothing to act
-                                            on and is rejected even with it)
+                                            on and is rejected even with it).
+                                            If the leaf key exists elsewhere
+                                            the error names where - that is a
+                                            wrong parent, not a new key.
   Bare value onto a list                 -> use +ITEM / -ITEM / =VALUE
   Bare value onto a mapping              -> use =VALUE, or edit a key inside it
   Delta onto a non-number                -> not applicable

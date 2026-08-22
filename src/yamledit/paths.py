@@ -7,6 +7,7 @@ notation, escaping and quoted keys. What it does not give us is any notion of a
 mutation being *unsafe*, because it is a general-purpose query engine. That part
 lives here.
 """
+import re
 import types
 
 from yamledit.yamlio import MISSING_DEPS_MSG
@@ -29,6 +30,46 @@ def build_processor(data):
     return Processor(ConsolePrinter(log_args), data)
 
 
+def _for_yamlpath(path):
+    """Escape `(` and `)` inside a quoted portion of `path`.
+
+    yamlpath's parser does not honour quote state when it meets `(`: in
+    `items[name="Foo (bar)"].hp` the paren opens a *collector* segment inside
+    what should be a literal search value, and the path shreds into
+    `items` / `"Foo ` / a collector / `"` / `hp`. It still "parses", so the
+    syntax check upstream of a write passes, and the failure only surfaces at
+    resolve time as a bare `NotImplementedError` (issue #17). `[`, `]` and `,`
+    are quote-aware already, and a lone `)` is harmless; only these two need
+    help.
+
+    Escaping them by hand (`[name="Foo \\(bar\\)"]`) has always worked, so the
+    fix is to do it for the caller. A backslash carries its next character
+    through untouched, which is what keeps an already-escaped path from being
+    escaped twice.
+    """
+    if "(" not in path and ")" not in path:
+        return path
+    out = []
+    quote = None
+    index = 0
+    while index < len(path):
+        char = path[index]
+        if char == "\\" and index + 1 < len(path):
+            out.append(char)
+            out.append(path[index + 1])
+            index += 2
+            continue
+        if quote is None and char in "\"'":
+            quote = char
+        elif quote == char:
+            quote = None
+        elif quote is not None and char in "()":
+            out.append("\\")
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def whitespace_hint(path):
     """Explain a path that yamlpath silently stripped the spaces out of.
 
@@ -49,7 +90,7 @@ def whitespace_hint(path):
     if " " not in path:
         return ""
     try:
-        rendered = str(YAMLPath(path))
+        rendered = str(YAMLPath(_for_yamlpath(path)))
     except YAMLPathException:
         return ""
     if " " in rendered or "\\ " in rendered:
@@ -66,9 +107,94 @@ def resolve(processor, path, mustexist=True):
     (container, key) pair a write needs - so we never re-walk the tree ourselves.
     """
     try:
-        return list(processor.get_nodes(path, mustexist=mustexist))
+        return list(processor.get_nodes(
+            _for_yamlpath(path), mustexist=mustexist))
     except YAMLPathException as exc:
         raise PathError(str(exc)) from exc
+    except NotImplementedError as exc:
+        # yamlpath raises this bare, with no message, when a segment parses
+        # into something its resolver has no branch for - so an unguarded
+        # str(exc) here is the empty string (issue #17). Never let that reach
+        # the caller: name the failure and re-prime the quoting rule, which is
+        # what the known cases have in common.
+        raise PathError(
+            "{!r} parsed into a path segment yamlpath cannot resolve; if a "
+            "search value contains punctuation, quote it inside the path, "
+            "e.g. [name=\"Foo (bar)\"], and escape a literal ( ) [ ] with a "
+            "backslash".format(path)) from exc
+
+
+def near_miss_hint(processor, path, limit=3):
+    """Name where a missing path's leaf key actually lives, if it lives anywhere.
+
+    The reported failure mode (issue #19) is a *wrong parent*, not a new key:
+    `shapeshifter.active_form` against a document holding
+    `class_specifics.active_form`. "use --create" is the worst possible advice
+    there - following it adds a duplicate key shadowing the real nested one -
+    so the caller needs the real location named, on the first failed call,
+    without falling back to grepping the file.
+
+    Best effort by construction: this decorates an error that has already been
+    decided, so any failure here returns "" rather than replacing a real
+    refusal with a traceback.
+    """
+    try:
+        leaf, suffix = _leaf_of(path)
+        if not leaf:
+            return ""
+        matches = resolve(processor, "**." + leaf, mustexist=True)
+        candidates = []
+        for node in matches:
+            found = "{}{}".format(describe(node, ""), suffix)
+            if found and found != path and found not in candidates:
+                candidates.append(found)
+            if len(candidates) == limit:
+                break
+        if not candidates:
+            return ""
+        if len(candidates) == 1:
+            return " Did you mean {!r}?".format(candidates[0])
+        return " Did you mean one of: {}?".format(
+            ", ".join(repr(found) for found in candidates))
+    except Exception:  # noqa: BLE001 - a hint must never become the failure
+        return ""
+
+
+def _leaf_of(path):
+    """Split `path` into (leaf key, trailing suffix), or ("", "") if unusable.
+
+    `class_features.spells.prepared_spells[0]` -> ("prepared_spells", "[0]"),
+    because the leaf is what a deep search can look for and the suffix is what
+    has to be re-attached to make the suggestion directly usable. A wildcard or
+    search segment has no single leaf to search for, hence the reject test.
+    """
+    head, suffix = path, ""
+    while head.endswith("]"):
+        opened = head.rfind("[")
+        if opened <= 0:
+            break
+        suffix = head[opened:] + suffix
+        head = head[:opened]
+    leaf = re.split(r"[./]", head)[-1]
+    if not leaf or not re.match(r"^[\w-]+$", leaf):
+        return "", ""
+    return leaf, suffix
+
+
+def missing_write_message(processor, path):
+    """The refusal text for a write to a path that is not there.
+
+    One formatter for both of resolve_for_write's missing branches, and the
+    place the --create advice is suppressed: when the leaf is named elsewhere,
+    creating is almost certainly not what the caller wants (issue #19).
+    """
+    hint = near_miss_hint(processor, path)
+    if hint:
+        return ("{!r} does not exist.{}{} (use --create only if you intend to "
+                "add a genuinely new key)".format(
+                    path, hint, whitespace_hint(path)))
+    return "{!r} does not exist (use --create to add it){}".format(
+        path, whitespace_hint(path))
 
 
 def resolve_for_write(processor, path, allow_multi=False):
@@ -87,13 +213,9 @@ def resolve_for_write(processor, path, allow_multi=False):
     except PathError as exc:
         # yamlpath raises rather than returning empty for an unmatched path.
         # The caller has already checked the syntax, so this means "not found".
-        raise PathError(
-            "{!r} does not exist (use --create to add it){}".format(
-                path, whitespace_hint(path))) from exc
+        raise PathError(missing_write_message(processor, path)) from exc
     if not matches:
-        raise PathError(
-            "{!r} does not exist (use --create to add it){}".format(
-                path, whitespace_hint(path)))
+        raise PathError(missing_write_message(processor, path))
     if len(matches) > 1 and not allow_multi:
         raise PathError(
             "{!r} matches {} nodes; pass --all to edit them all, or narrow the "
@@ -139,7 +261,7 @@ def invalid_path_reason(path):
     fixes the mistake, rather than only saying "not a valid YAML Path".
     """
     try:
-        len(YAMLPath(path))
+        len(YAMLPath(_for_yamlpath(path)))
     except YAMLPathException as exc:
         return _format_invalid_path(path, exc)
     return None

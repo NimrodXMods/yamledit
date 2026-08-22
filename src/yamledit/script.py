@@ -113,8 +113,9 @@ def _split(stripped, number):
         return _fail(
             number,
             "no {!r} separator (spaces around {} are required). "
-            "Every line is `PATH {} VALUE`".format(
-                SEPARATOR, SEPARATOR, SEPARATOR))
+            "Every line is `PATH {} VALUE`; to read a path, "
+            "use `PATH {} ?`".format(
+                SEPARATOR, SEPARATOR, SEPARATOR, SEPARATOR))
 
     path, value = head.strip(), tail.strip()
     if not path:

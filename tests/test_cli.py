@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from conftest import REPO_ROOT, TEMPLATES
-from yamledit import yamlio
+from yamledit import cli, yamlio
 
 
 def load(path):
@@ -234,6 +234,21 @@ def test_reading_a_missing_path_is_refused(character, run, capsys):
     assert "line 1:" in err
 
 
+def test_reading_a_wrong_parent_names_the_real_location(character, run, capsys):
+    """Issue #19: a read must not be told to fix itself with a write."""
+    assert run(character, script="shapeshifter.xp -> ?\n") == 1
+    err = capsys.readouterr().err
+    assert "Did you mean 'xp'?" in err
+    assert "write first with --create" not in err
+    assert "line 1:" in err
+
+
+def test_create_still_works_on_a_near_miss_path(character, run, capsys):
+    """The hint decorates a refusal; it must not block an explicit --create."""
+    assert run(character, "--create", script="shapeshifter.xp -> =3\n") == 0
+    assert load(character)["shapeshifter"]["xp"] == 3
+
+
 def test_apply_errors_include_script_line_numbers(character, run, capsys):
     """Issue #12: plan/resolve refusals must name the script line."""
     assert run(character, script="xp -> +1\ngear -> sword\n") == 1
@@ -396,6 +411,27 @@ def test_yaml_file_clobbers_a_list(character, run, tmp_path):
     source.write_text("- sword\n- shield\n", encoding="utf-8")
     assert run(character, script="gear -> =@@<{}\n".format(source)) == 0
     assert load(character)["gear"] == ["sword", "shield"]
+
+
+def test_yaml_file_of_the_wrong_shape_is_refused(character, run, tmp_path, capsys):
+    """Issue #21: a mapping document must not silently replace a list."""
+    source = tmp_path / "front.yaml"
+    source.write_text("name: The Hollow Reach\nlevel: campaign\n", encoding="utf-8")
+    before = character.read_bytes()
+    assert run(character, script="gear -> =@@<{}\n".format(source)) == 1
+    assert "top level is a mapping" in capsys.readouterr().err
+    assert character.read_bytes() == before
+
+
+def test_appending_a_yaml_file_that_is_a_list_is_refused(character, run, tmp_path,
+                                                         capsys):
+    """Issue #21: + appends one item, so a list document is a replace, not this."""
+    source = tmp_path / "loadout.yaml"
+    source.write_text("- sword\n- shield\n", encoding="utf-8")
+    assert run(character, script="gear -> +@@<{}\n".format(source)) == 1
+    err = capsys.readouterr().err
+    assert "nest the whole document" in err
+    assert "=@@<FILE" in err
 
 
 def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
@@ -563,3 +599,28 @@ def test_json_script_error_output(character, run, capsys):
     assert run(character, "--json", script="broken line\n") == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
+
+
+def test_parens_in_quoted_search_value_end_to_end(tmp_path, run, capsys):
+    """Issue #17: this failed with a completely empty error message."""
+    doc = tmp_path / "t2.yaml"
+    doc.write_text(
+        "items:\n  - name: Foo (bar)\n    hp: 1\n", encoding="utf-8")
+    assert run(doc, script='items[name="Foo (bar)"].hp -> 9\n') == 0
+    assert load(doc)["items"][0]["hp"] == 9
+    capsys.readouterr()
+    assert run(doc, script='items[name="Foo (bar)"].hp -> ?\n') == 0
+    assert capsys.readouterr().out.strip() == "9"
+
+
+def test_an_empty_exception_message_never_reaches_the_caller(
+        character, run, capsys, monkeypatch):
+    """Issue #17: a bare `raise` must not print `ERROR:  (nothing was...)`."""
+    def boom(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(cli.paths, "resolve_for_write", boom)
+    assert run(character, script="xp -> 5\n") == 1
+    err = capsys.readouterr().err
+    assert "NotImplementedError" in err
+    assert "ERROR:  " not in err

@@ -129,6 +129,17 @@ def build_parser():
 OP_READ = "read"
 
 
+def _describe(exc):
+    """Text for an exception, never empty.
+
+    An exception raised bare (`raise NotImplementedError`) stringifies to "",
+    and interpolating that produced `ERROR:  (nothing was written)` - a failure
+    report with no failure in it, which reads as "the tool is broken" rather
+    than naming a fixable mistake (issue #17). Any message beats none.
+    """
+    return str(exc).strip() or "unexpected {}".format(type(exc).__name__)
+
+
 def fail(message, use_json):
     if use_json:
         json.dump({"ok": False, "error": message}, sys.stdout, indent=2)
@@ -148,9 +159,10 @@ def read_op(processor, op, file):
             raise paths.PathError(
                 "{}{}".format(exc, paths.whitespace_hint(op.path))) from exc
         raise paths.PathError(_missing_read_message(
-            op.path, file)) from exc
+            processor, op.path, file)) from exc
     if not matches:
-        raise paths.PathError(_missing_read_message(op.path, file))
+        raise paths.PathError(
+            _missing_read_message(processor, op.path, file))
     return [{
         "op": OP_READ,
         "path": paths.describe(node, op.path),
@@ -158,8 +170,19 @@ def read_op(processor, op, file):
     } for node in matches]
 
 
-def _missing_read_message(path, file):
-    """Read-specific missing-path text with re-prime (reads never create)."""
+def _missing_read_message(processor, path, file):
+    """Read-specific missing-path text with re-prime (reads never create).
+
+    When the leaf key is named elsewhere in the document, the near-miss
+    locations replace the "write first with --create" advice entirely: the
+    caller was looking a value up, and creating an empty key that shadows the
+    real nested one is the last thing a failed read should invite (issue #19).
+    """
+    hint = paths.near_miss_hint(processor, path)
+    if hint:
+        return (
+            "{!r} does not exist in {}.{}{} (reads cannot create; check the "
+            "path)".format(path, file, hint, paths.whitespace_hint(path)))
     return (
         "{!r} does not exist in {}{} (reads cannot create; check the path, "
         "or write first with --create: {} -> =VALUE)".format(
@@ -233,7 +256,7 @@ def _apply_one(args, processor, op):
 
 def _with_line(line, exc):
     """Ensure an apply-loop error is prefixed with `line N:` (issue #12)."""
-    text = str(exc)
+    text = _describe(exc)
     if text.startswith("line "):
         return exc
     return type(exc)("line {}: {}".format(line, text))
@@ -369,9 +392,11 @@ def run_script(args, data, processor, operations):
     try:
         records = apply_ops(args, processor, operations)
     except (paths.PathError, ops.OpError) as exc:
-        return fail("{} (nothing was written)".format(exc), args.json)
+        return fail(
+            "{} (nothing was written)".format(_describe(exc)), args.json)
     except Exception as exc:  # noqa: BLE001 - any failure must abort the batch
-        return fail("{} (nothing was written)".format(exc), args.json)
+        return fail(
+            "{} (nothing was written)".format(_describe(exc)), args.json)
 
     return finalize(args, data, records)
 
@@ -389,7 +414,7 @@ def finalize(args, data, records):
             validator = schema_mod.compile_schema(args.schema)
         except schema_mod.SchemaError as exc:
             return fail(
-                "{} (nothing was written)".format(exc), args.json)
+                "{} (nothing was written)".format(_describe(exc)), args.json)
         violations = schema_mod.validate(validator, data)
         if violations and args.schema_mode == "error":
             return fail(

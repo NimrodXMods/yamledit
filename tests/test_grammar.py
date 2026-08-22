@@ -138,6 +138,50 @@ def test_missing_path_suggests_create(processor):
         paths.resolve_for_write(processor, "hp.currnet")
 
 
+# Issue #19: the reported failure is almost always a wrong parent rather than a
+# new key, and "use --create" is actively harmful advice there - it creates a
+# duplicate shadowing the real nested key. When the leaf exists elsewhere, the
+# error names where, and stops recommending creation.
+def test_wrong_parent_names_the_real_location(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "shapeshifter.xp")
+    message = str(excinfo.value)
+    assert "Did you mean 'xp'?" in message
+    assert "use --create to add it" not in message
+
+
+def test_wrong_parent_lists_several_candidates(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "shapeshifter.current")
+    message = str(excinfo.value)
+    assert "'hp.current'" in message
+    assert "'load.current'" in message
+
+
+def test_near_miss_candidates_are_capped(processor):
+    """Six nodes match `score`; a wall of candidates is not a hint."""
+    hint = paths.near_miss_hint(processor, "nope.score")
+    assert hint.count("'") == 6  # three quoted candidates
+
+
+def test_near_miss_reattaches_a_trailing_index(processor):
+    hint = paths.near_miss_hint(processor, "inventory.gear[0]")
+    assert "'gear[0]'" in hint
+
+
+def test_leaf_found_nowhere_keeps_the_create_advice(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "hp.currnet")
+    message = str(excinfo.value)
+    assert "use --create to add it" in message
+    assert "Did you mean" not in message
+
+
+def test_near_miss_hint_is_silent_on_wildcards(processor):
+    assert paths.near_miss_hint(processor, "stats.*.nope") == ""
+    assert paths.near_miss_hint(processor, "gear[name=\"two words\"]") == ""
+
+
 # A search value containing spaces must be quoted inside the path: unquoted, the
 # grammar ends the value at the first space and drops the rest, so the search
 # looks for run-together text and matches nothing. That is upstream behaviour we
@@ -167,4 +211,51 @@ def test_whitespace_hint_does_not_fire_on_correct_paths():
     """The hint must stay quiet whenever the spaces actually survived."""
     for path in ('a[name="two words"]', "a[name='two words']",
                  '"key with space".sub', "stats.*.score", "fronts[name=Cabal]"):
+        assert paths.whitespace_hint(path) == "", path
+
+
+# Parentheses inside a quoted search value (issue #17). Upstream, `(` opens a
+# collector segment without regard for the surrounding quotes, so the path
+# shredded into nonsense and failed at resolve time with a bare, message-less
+# NotImplementedError. Quoted punctuation must be literal.
+
+@pytest.fixture
+def paren_processor(tmp_path):
+    doc = tmp_path / "p.yaml"
+    doc.write_text(
+        "items:\n"
+        "  - name: Foo (bar)\n    hp: 1\n"
+        "  - name: Foo [bar]\n    hp: 2\n"
+        "  - name: Foo, bar\n    hp: 3\n"
+        "  - name: Foo )bar\n    hp: 4\n"
+        "  - name: Foo (bar\n    hp: 5\n",
+        encoding="utf-8")
+    return paths.build_processor(yamlio.load(doc))
+
+
+@pytest.mark.parametrize("query,expected", [
+    ('items[name="Foo (bar)"].hp', [1]),
+    ("items[name='Foo (bar)'].hp", [1]),
+    (r'items[name="Foo \(bar\)"].hp', [1]),   # the old manual workaround
+    ('items[name="Foo [bar]"].hp', [2]),
+    ('items[name="Foo, bar"].hp', [3]),
+    ('items[name="Foo )bar"].hp', [4]),
+    ('items[name="Foo (bar"].hp', [5]),
+])
+def test_parens_in_quoted_search_value(paren_processor, query, expected):
+    assert values(paren_processor, query) == expected
+
+
+def test_parens_in_quoted_search_value_resolve_for_write(paren_processor):
+    match = paths.resolve_for_write(
+        paren_processor, 'items[name="Foo (bar)"].hp')
+    assert [paths.value_of(nc) for nc in match] == [1]
+
+
+def test_collectors_outside_quotes_still_collect(paren_processor):
+    assert values(paren_processor, "(items.hp)") == [[1, 2, 3, 4, 5]]
+
+
+def test_whitespace_hint_stays_quiet_on_paren_paths():
+    for path in ('a[name="two (words)"]', "a[name='two (words)']"):
         assert paths.whitespace_hint(path) == "", path
