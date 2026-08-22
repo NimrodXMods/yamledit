@@ -378,14 +378,19 @@ sheet.yaml: notes  hi -> (deleted)
 ```
 
 A value too large to be worth echoing is summarised rather than printed in full — appending
-one item to a list of sixteen prose paragraphs should not cost sixteen paragraphs of output:
+one item to a list of sixteen prose paragraphs should not cost sixteen paragraphs of output.
+A value containing newlines is summarised however short it is, because "one line per
+operation" is what makes the output safe to split on newlines, and a raw multi-line value
+would emit continuation lines carrying no `FILE: PATH` prefix:
 
 ```
 sheet.yaml: deeds  [16 items] -> [17 items] (appended {'session': 17, 'deed': 'They sealed the ...)
 ```
 
-Small values are untouched, and a read (`path -> ?`) is never summarised — asking for a value
-is asking for all of it. `--json` always carries the full `old` and `new`.
+Small values are untouched, and length never summarises a read (`path -> ?`) — asking for a
+value is asking for all of it. Only newlines do, and only for a read sitting among other
+operations; a script whose sole operation is one read prints the value bare and verbatim, so
+it stays capturable straight from a shell. `--json` always carries the full `old` and `new`.
 
 `--json` gives the same information structured, as a single `records` array in script order
 carrying reads and writes together:
