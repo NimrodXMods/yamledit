@@ -20,7 +20,8 @@ INVOCATION
   quoted heredoc:
 
     yamledit FILE [flags] <<'EOF'
-    PATH -> VALUE
+    PATH -> VALUE      # write
+    PATH -> ?          # read
     EOF
 
   The quotes around EOF matter: they stop the shell touching the text, so
