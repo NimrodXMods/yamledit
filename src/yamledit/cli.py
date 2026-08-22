@@ -396,6 +396,66 @@ def payload(results, args):
     return body
 
 
+#: Longest value rendering kept verbatim on a human output line. Beyond this a
+#: value is summarised (issue #29): appending one item to a list of sixteen
+#: prose paragraphs echoed all thirty-two, on a tool whose whole premise is
+#: low-token edits. Small collections stay verbatim - `['torch'] -> ['torch',
+#: 'rope']` is short and says everything - so only the floods change.
+MAX_SHOWN = 160
+
+#: How much of a single item to show in an append/remove suffix.
+MAX_ITEM_SHOWN = 60
+
+
+def _render_value(value):
+    """The human-output rendering of one value, summarised when oversized."""
+    text = str(value)
+    if len(text) <= MAX_SHOWN:
+        return text
+    if isinstance(value, list):
+        return "[{} items]".format(len(value))
+    if isinstance(value, dict):
+        return "{{{} keys}}".format(len(value))
+    return "{}... ({} chars)".format(text[:MAX_ITEM_SHOWN], len(text))
+
+
+def _change_suffix(record):
+    """Name the one item an abbreviated append or remove touched.
+
+    Once the lists are counts, the answer to "did my item land?" has to come
+    from somewhere. It is derived from the record rather than stored on it, so
+    the JSON shape is unchanged: an append puts its item last, and -ITEM removes
+    exactly one element, so the first index where old and new differ is it.
+    """
+    old, new = record.get("old"), record.get("new")
+    if not isinstance(old, list) or not isinstance(new, list):
+        return ""
+    if len(str(new)) <= MAX_SHOWN and len(str(old)) <= MAX_SHOWN:
+        return ""
+    if record["op"] == ops.OP_APPEND and new:
+        return " (appended {})".format(_render_item(new[-1]))
+    if record["op"] == ops.OP_REMOVE:
+        removed = _first_difference(old, new)
+        if removed is not None:
+            return " (removed {})".format(_render_item(removed))
+    return ""
+
+
+def _first_difference(old, new):
+    """The element `new` is missing, or None if the lists do not differ that way."""
+    for index, item in enumerate(old):
+        if index >= len(new) or new[index] != item:
+            return item
+    return None
+
+
+def _render_item(item):
+    text = str(item)
+    if len(text) <= MAX_ITEM_SHOWN:
+        return text
+    return "{}...".format(text[:MAX_ITEM_SHOWN])
+
+
 def report(results, args):
     """Emit results in either human or JSON form."""
     if args.json:
@@ -415,11 +475,15 @@ def report(results, args):
     prefix = "[dry-run] " if args.dry_run else ""
     for record in records:
         if record["op"] == OP_READ:
+            # Never abbreviated: a read is an explicit request for the value,
+            # and the single-read form is documented as capturable directly.
             print("{}: {}".format(record["path"], record["value"]))
             continue
-        shown = "(deleted)" if record["op"] == ops.OP_DELETE else record["new"]
-        print("{}{}: {}  {} -> {}".format(
-            prefix, args.file, record["path"], record["old"], shown))
+        shown = ("(deleted)" if record["op"] == ops.OP_DELETE
+                 else _render_value(record["new"]))
+        print("{}{}: {}  {} -> {}{}".format(
+            prefix, args.file, record["path"],
+            _render_value(record["old"]), shown, _change_suffix(record)))
         if record["warning"]:
             print("WARNING: {}".format(record["warning"]))
     for violation in results["schema_violations"]:

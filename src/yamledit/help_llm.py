@@ -139,6 +139,8 @@ OUTPUT
   Deletions show:  FILE: PATH  OLD -> (deleted)
   Reads show:  PATH: VALUE - unless the script's only operation is one read,
   which prints the bare value so it can be captured directly.
+  A large OLD/NEW is summarised ([16 items], {{5 keys}}, truncated text) and an
+  append/remove names its item; reads and --json always carry the full value.
 
 JSON (--json)
   success:  {{"ok": true, "file": F, "dry_run": B,
