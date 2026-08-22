@@ -25,8 +25,12 @@ def test_spec_url_is_present_not_the_whole_grammar(capsys, run):
     # took it from 130 to 160 for the script grammar: BLOCKS AND FILES, the
     # heredoc form itself, and the --dry-run guidance. 3.0.2 raised it to 180
     # for scalar-list self-search ([.%"mid"] etc.), which agents otherwise burn
-    # failed calls inventing.
-    assert len(out.splitlines()) < 180
+    # failed calls inventing. 4.5.1 is the first time it came *down*: 180 to
+    # 155, by spending the advisory sections (when to --dry-run, why atomicity
+    # is safe) on contract that was missing instead - the ?? and multi-match
+    # read output shapes, =!delete, and the fact that a line has no trailing
+    # comment. A ceiling that only ever rises is not a budget.
+    assert len(out.splitlines()) < 155
 
 
 def test_placeholders_are_all_substituted(run, capsys):
