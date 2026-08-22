@@ -16,6 +16,7 @@ MISSING_DEPS_MSG = (
 )
 
 try:
+    from ruamel.yaml.representer import RoundTripRepresenter
     from ruamel.yaml.scalarstring import LiteralScalarString
     from yamlpath.common import Parsers
 except ImportError:  # pragma: no cover - exercised only in a broken environment
@@ -45,8 +46,50 @@ def get_editor():
 #: should degrade to "everything is a timestamp" rather than fail to import.
 try:
     from yamlpath.patches.timestamp import AnchoredDate as _DateOnly
+    from yamlpath.patches.timestamp import AnchoredTimeStamp as _TimeStamp
 except ImportError:  # pragma: no cover - depends on yamlpath internals
-    _DateOnly = None
+    _DateOnly = _TimeStamp = None
+
+
+def _represent_timestamp(representer, data):
+    """Write a timestamp exactly as the document spells it.
+
+    Replaces yamlpath's representer, which shifts an offset-zoned timestamp
+    forward by its own offset on every save - `09:30+05:30` becomes `15:00`,
+    then `20:30`, compounding on each write and reaching untouched keys, since
+    saving rewrites the whole document (issue #45).
+
+    The cause is a stale patch, not a ruamel bug: stock ruamel round trips
+    these correctly. yamlpath's constructor builds its anchor-tracking subclass
+    from a `create_timestamp()` result that *is* offset-aware in current
+    ruamel, keeping the wall-clock time while dropping the tzinfo and stashing
+    the offset separately; its representer then adds that offset back on, as
+    though the constructor had normalised to UTC. Its own comment ("this has
+    delta applied") describes a ruamel that has since moved on, and the patch
+    is documented as removable once ruamel incorporated it - which, on the
+    version pinned here, it has.
+
+    So the fix is simply not to re-apply the offset. This is a whole
+    replacement rather than an adjustment of yamlpath's, which means it stays
+    correct if a later yamlpath fixes this itself.
+    """
+    try:
+        anchor = data.yaml_anchor()
+    except AttributeError:  # pragma: no cover - only for a non-anchored subclass
+        anchor = None
+    meta = _tz_meta(data)
+    value = (data.date().isoformat() if is_date_only(data)
+             else data.isoformat("T" if meta.get("t") else " "))
+    return representer.represent_scalar(
+        "tag:yaml.org,2002:timestamp", value + (meta.get("tz") or ""),
+        anchor=anchor)
+
+
+if _TimeStamp is not None:  # pragma: no branch - absent only on a moved patch
+    # Registered on the class, exactly as yamlpath registers its own, so it
+    # also covers the bare `YAML(typ="rt")` an inline fragment parses with.
+    for _cls in {_TimeStamp, _DateOnly} - {None}:
+        RoundTripRepresenter.add_representer(_cls, _represent_timestamp)
 
 
 def is_temporal(value):
