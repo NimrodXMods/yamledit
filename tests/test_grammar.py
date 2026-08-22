@@ -312,3 +312,52 @@ def test_collectors_outside_quotes_still_collect(paren_processor):
 def test_whitespace_hint_stays_quiet_on_paren_paths():
     for path in ('a[name="two (words)"]', "a[name='two (words)']"):
         assert paths.whitespace_hint(path) == "", path
+
+
+# --- a hint must never name a sibling record (issue #33) -----------------
+
+@pytest.fixture
+def roster_processor(tmp_path):
+    """Two items in one list differing in which optional fields they carry."""
+    doc = tmp_path / "roster.yaml"
+    doc.write_text(
+        "npcs:\n"
+        "  - {name: Telchar, role: smith, disposition: wary}\n"
+        "  - {name: Sahl, role: innkeeper}\n"
+        "hp:\n"
+        "  current: 10\n"
+        "pause_state:\n"
+        "  notes: later\n",
+        encoding="utf-8")
+    return paths.build_processor(yamlio.load(doc))
+
+
+def test_no_hint_points_at_another_item_of_the_same_list(roster_processor):
+    """Following it would write Sahl's value onto Telchar."""
+    assert paths.near_miss_hint(
+        roster_processor, "npcs[name=Sahl].disposition") == ""
+
+
+def test_no_hint_points_at_another_index_of_the_same_list(roster_processor):
+    assert paths.near_miss_hint(roster_processor, "npcs[1].disposition") == ""
+
+
+def test_the_refusal_names_the_right_record_instead(roster_processor):
+    """Suppressing the hint falls through to the wording that fits."""
+    message = paths.missing_write_message(
+        roster_processor, "npcs[name=Sahl].disposition")
+    assert "'npcs[name=Sahl]' does" in message
+    assert "--create" in message
+    assert "npcs[0]" not in message
+
+
+def test_a_same_parent_typo_still_gets_its_suggestion(roster_processor):
+    """The reorder issue #33 also proposed would have killed this: `hp`
+    resolves, so ordering by 'parent exists' suppresses every issue #19 hint."""
+    assert "'hp.current'" in paths.near_miss_hint(roster_processor, "hp.currnet")
+
+
+def test_a_wrong_parent_hint_across_containers_still_works(roster_processor):
+    """Only siblings within one list are refused, not every relocation."""
+    assert "'pause_state.notes'" in paths.near_miss_hint(
+        roster_processor, "hp.notes")
