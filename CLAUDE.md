@@ -143,6 +143,10 @@ Five modules under `src/yamledit/`, each with one job:
   validation sits between mutation and write; the file is written last. Any failure at any
   stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the
   file is byte-identical.
+- A read-only script is never refused by `--schema` either: validation guards a write, and a
+  script of reads and `??` listings makes none, so a violation the document already had is a
+  warning alongside the answer rather than a refusal that suppresses it (issue #42). A schema
+  that will not compile is treated the same way on a read.
 - A read-only script writes nothing and therefore fires no hook, and `YAMLEDIT_PATHS` excludes
   reads: it names what changed, and a hook rebuilding a rendered view must not refresh on paths
   nothing touched.

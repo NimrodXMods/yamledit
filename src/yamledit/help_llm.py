@@ -159,7 +159,7 @@ JSON (--json)
 
 SCHEMA
   --schema validates after the edits and before the write, so a violation aborts
-  the script and leaves the file untouched. Schemas should be selectively open:
+  the write and leaves the file untouched. Schemas should be selectively open:
   additionalProperties false on fixed shapes, open where new keys are expected,
   or a typo like hp.currnet is accepted as a new field.
 

@@ -665,16 +665,29 @@ def test_a_path_no_schema_describes_still_refuses(thin, run, capsys):
 def test_a_broken_schema_is_reported_not_ignored(thin, run, tmp_path, capsys):
     """A listing must not quietly pretend --schema was not passed.
 
-    The listing itself degrades to file-only rather than raising, but
-    finalize() still reports the schema, so the caller learns why they got no
-    suggestions instead of silently getting a worse answer. Reporting it as an
-    error at all is new: the YAML branch of load_schema used to let ruamel's
-    exception escape as a traceback, where the JSON branch had always raised
-    SchemaError.
+    The listing itself degrades to file-only rather than raising, and the
+    schema failure is reported alongside it, so the caller learns why they got
+    no suggestions instead of silently getting a worse answer. Reporting it at
+    all is new: the YAML branch of load_schema used to let ruamel's exception
+    escape as a traceback, where the JSON branch had always raised SchemaError.
+
+    It is a warning rather than a refusal because the script only reads: a
+    schema file that will not parse is not a reason to withhold the listing
+    (issue #42). A write still fails on it - see the test below.
     """
     broken = tmp_path / "broken.yaml"
     broken.write_text("this: [is not\n", encoding="utf-8")
-    assert run(thin, "--schema", str(broken), script="* -> ??\n") == 1
+    assert run(thin, "--schema", str(broken), script="* -> ??\n") == 0
+    captured = capsys.readouterr()
+    assert "not valid YAML" in captured.err
+    assert captured.out.strip(), "the listing itself must still be printed"
+
+
+def test_a_broken_schema_still_fails_a_write(thin, run, tmp_path, capsys):
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("this: [is not\n", encoding="utf-8")
+    assert run(
+        thin, "--schema", str(broken), script="fronts[0].name -> Vex\n") == 1
     err = capsys.readouterr().err
     assert "not valid YAML" in err
     assert "Traceback" not in err
@@ -1115,3 +1128,69 @@ def test_listing_types_dates_and_timestamps(dated, run, capsys):
     assert lines["d_stamp"].strip() == "timestamp"
     assert lines["d_zoned"].strip() == "timestamp"
     assert lines["d_text"].strip() == "string"
+
+
+# --- reads are never blocked by the document's own violations (issue #42) ---
+
+#: A schema the fixture cannot satisfy, so every run below starts from a
+#: document that is already invalid before yamledit touches it.
+UNSATISFIABLE = '{"type": "object", "required": ["a_key_no_document_has"]}'
+
+
+@pytest.fixture
+def failing_schema(tmp_path):
+    target = tmp_path / "strict.json"
+    target.write_text(UNSATISFIABLE, encoding="utf-8")
+    return str(target)
+
+
+def test_a_read_works_on_a_document_that_fails_its_schema(
+        thin, failing_schema, run, capsys):
+    """The read is the answer; a pre-existing violation is not a refusal."""
+    assert run(thin, "--schema", failing_schema, script="campaign -> ?\n") == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == str(load(thin)["campaign"])
+    assert "WARNING: schema:" in captured.err
+
+
+def test_a_listing_works_on_a_document_that_fails_its_schema(
+        thin, failing_schema, run, capsys):
+    """`??` is the tool for exploring a broken file - the case that bit hardest."""
+    assert run(thin, "--schema", failing_schema, script="* -> ??\n") == 0
+    captured = capsys.readouterr()
+    assert "campaign" in captured.out
+    assert "WARNING: schema:" in captured.err
+
+
+def test_a_write_is_still_refused(thin, failing_schema, run, capsys):
+    before = thin.read_text(encoding="utf-8")
+    assert run(thin, "--schema", failing_schema, script="session_number -> +1\n") == 1
+    assert "schema validation failed" in capsys.readouterr().err
+    assert thin.read_text(encoding="utf-8") == before
+
+
+def test_a_mixed_script_is_still_refused(thin, failing_schema, run):
+    """One write makes the whole script a write; reads do not launder it."""
+    assert run(thin, "--schema", failing_schema,
+               script="campaign -> ?\nsession_number -> +1\n") == 1
+
+
+def test_the_refusal_advice_only_reaches_writes(thin, failing_schema, run, capsys):
+    """'--schema-mode warn to write anyway' misdescribed a read-only script."""
+    assert run(thin, "--schema", failing_schema, script="campaign -> ?\n") == 0
+    assert "write anyway" not in capsys.readouterr().err
+
+
+def test_violations_reach_json_on_a_read(thin, failing_schema, run, capsys):
+    assert run(thin, "--schema", failing_schema, "--json",
+               script="campaign -> ?\n") == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["ok"] is True
+    assert body["schema_violations"]
+
+
+def test_a_read_only_script_writes_nothing_even_while_warning(
+        thin, failing_schema, run):
+    before = thin.read_text(encoding="utf-8")
+    assert run(thin, "--schema", failing_schema, script="* -> ??\n") == 0
+    assert thin.read_text(encoding="utf-8") == before
