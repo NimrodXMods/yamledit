@@ -683,7 +683,11 @@ def payload(results, args):
 #: prose paragraphs echoed all thirty-two, on a tool whose whole premise is
 #: low-token edits. Small collections stay verbatim - `['torch'] -> ['torch',
 #: 'rope']` is short and says everything - so only the floods change.
-MAX_SHOWN = 160
+#:
+#: This is a per-value budget and a line carries two of them, so it bounds an
+#: edit line at roughly twice this plus the path. 160 allowed ~320 characters
+#: of value on one line, which is not what a low-token tool should call terse.
+MAX_SHOWN = 80
 
 #: How much of a single item to show in an append/remove suffix.
 MAX_ITEM_SHOWN = 60
@@ -712,15 +716,53 @@ def _paths_line(record, width):
 
 
 def _render_value(value):
-    """The human-output rendering of one value, summarised when oversized."""
+    """The human-output rendering of one value, summarised when oversized.
+
+    A newline summarises regardless of length. Output is one line per change,
+    and a value printed raw across several of them emits continuations with no
+    `FILE: PATH` prefix - indistinguishable from a malformed record to anything
+    splitting on newlines, which is how the format is meant to be read
+    (issue #39). Multi-line prose is not an edge case either: the literal block
+    form exists to write it.
+    """
     text = str(value)
-    if len(text) <= MAX_SHOWN:
-        return text
+    lines = text.splitlines() or [""]
+    # A single line with a trailing newline is still one line. Block payloads
+    # routinely carry one, and summarising those would be noise.
+    multiline = len(lines) > 1
+    if len(text) <= MAX_SHOWN and not multiline:
+        return lines[0] if text.endswith("\n") else text
     if isinstance(value, list):
         return "[{} items]".format(len(value))
     if isinstance(value, dict):
         return "{{{} keys}}".format(len(value))
+    if multiline:
+        return "{}... ({} lines, {} chars)".format(
+            _clip(lines[0]), len(lines), len(text))
     return "{}... ({} chars)".format(text[:MAX_ITEM_SHOWN], len(text))
+
+
+def _clip(text):
+    """One line of a value, shortened to the per-item budget."""
+    return text if len(text) <= MAX_ITEM_SHOWN else text[:MAX_ITEM_SHOWN]
+
+
+def _render_read(value):
+    """A read's value: verbatim unless newlines would break the line contract.
+
+    A read is an explicit request for the value, so length alone never
+    abbreviates one - that distinction is the whole reason reads were exempt
+    from issue #29's summarising. Newlines are different in kind: they break
+    the one-line-per-record shape rather than merely making the line long. The
+    bare single-read form bypasses this entirely and stays verbatim, since it
+    is documented as capturable straight from a shell.
+    """
+    text = str(value)
+    lines = text.splitlines() or [""]
+    if len(lines) <= 1:
+        return lines[0]
+    return "{}... ({} lines, {} chars)".format(
+        _clip(lines[0]), len(lines), len(text))
 
 
 def _change_suffix(record):
@@ -787,9 +829,10 @@ def report(results, args):
             print(_paths_line(record, width))
             continue
         if record["op"] == OP_READ:
-            # Never abbreviated: a read is an explicit request for the value,
-            # and the single-read form is documented as capturable directly.
-            print("{}: {}".format(record["path"], record["value"]))
+            # Length never abbreviates a read - it is an explicit request for
+            # the value. Only newlines do, and only here: the single-read form
+            # above is documented as capturable and stays verbatim.
+            print("{}: {}".format(record["path"], _render_read(record["value"])))
             continue
         shown = ("(deleted)" if record["op"] == ops.OP_DELETE
                  else _render_value(record["new"]))

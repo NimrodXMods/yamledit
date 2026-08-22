@@ -1194,3 +1194,78 @@ def test_a_read_only_script_writes_nothing_even_while_warning(
     before = thin.read_text(encoding="utf-8")
     assert run(thin, "--schema", failing_schema, script="* -> ??\n") == 0
     assert thin.read_text(encoding="utf-8") == before
+
+
+# --- one line per change, whatever the value holds (issue #39) -----------
+
+def _lines(capsys):
+    return [ln for ln in capsys.readouterr().out.splitlines() if ln]
+
+
+def test_a_multiline_value_is_summarised(tmp_path, run, capsys):
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: x\nother: 1\n", encoding="utf-8")
+    assert run(target, script="notes -> @N\nfirst line\nsecond line\nN\nother -> 2\n") == 0
+    lines = _lines(capsys)
+    assert len(lines) == 2, lines
+    assert "first line... (2 lines, 22 chars)" in lines[0]
+    assert all(str(target) in line for line in lines), "every line keeps its prefix"
+
+
+def test_a_single_line_block_payload_is_not_summarised(tmp_path, run, capsys):
+    """A trailing newline is not a second line - block payloads all carry one."""
+    target = tmp_path / "nl.yaml"
+    target.write_text("other: 1\n", encoding="utf-8")
+    assert run(target, script="other -> @N\njust one line\nN\n") == 0
+    assert "-> just one line" in _lines(capsys)[0]
+
+
+def test_a_multiline_read_in_a_script_is_summarised(tmp_path, run, capsys):
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: |\n  first line\n  second line\nother: 1\n",
+                      encoding="utf-8")
+    assert run(target, script="notes -> ?\nother -> ?\n") == 0
+    lines = _lines(capsys)
+    assert len(lines) == 2, lines
+    # 23, not 22: a `|` block scalar keeps the trailing newline a payload lacks.
+    assert lines[0] == "notes: first line... (2 lines, 23 chars)"
+
+
+def test_a_bare_single_read_stays_verbatim(tmp_path, run, capsys):
+    """Documented as capturable from a shell, so it is never abbreviated."""
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: |\n  first line\n  second line\n", encoding="utf-8")
+    assert run(target, script="notes -> ?\n") == 0
+    # Printed exactly as stored, block scalar's own trailing newline included.
+    assert capsys.readouterr().out == "first line\nsecond line\n\n"
+
+
+def test_a_long_single_line_read_is_still_verbatim(tmp_path, run, capsys):
+    """Length never abbreviates a read; only newlines do."""
+    target = tmp_path / "long.yaml"
+    long_value = "w" * (cli.MAX_SHOWN * 2)
+    target.write_text("a: {}\nb: 1\n".format(long_value), encoding="utf-8")
+    assert run(target, script="a -> ?\nb -> ?\n") == 0
+    assert _lines(capsys)[0] == "a: {}".format(long_value)
+
+
+def test_json_keeps_the_whole_multiline_value(tmp_path, run, capsys):
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: x\n", encoding="utf-8")
+    assert run(target, "--json",
+               script="notes -> @N\nfirst line\nsecond line\nN\n") == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["records"][0]["new"] == "first line\nsecond line"
+
+
+def test_the_value_budget_bounds_each_rendering(tmp_path, run, capsys):
+    """MAX_SHOWN is per value and a line carries two of them, so the bound is
+    on the rendering rather than on the line, which also carries the path."""
+    assert len(cli._render_value("z" * 10_000)) <= cli.MAX_SHOWN
+    assert len(cli._render_value("z\n" * 10_000)) <= cli.MAX_SHOWN
+
+    target = tmp_path / "long.yaml"
+    target.write_text("a: {}\n".format("w" * (cli.MAX_SHOWN + 1)), encoding="utf-8")
+    assert run(target, script="a -> {}\n".format("z" * (cli.MAX_SHOWN + 1))) == 0
+    line = _lines(capsys)[0]
+    assert line.count("chars)") == 2, "both sides summarised"
