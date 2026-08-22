@@ -1269,3 +1269,38 @@ def test_the_value_budget_bounds_each_rendering(tmp_path, run, capsys):
     assert run(target, script="a -> {}\n".format("z" * (cli.MAX_SHOWN + 1))) == 0
     line = _lines(capsys)[0]
     assert line.count("chars)") == 2, "both sides summarised"
+
+
+# --- an empty OLD must be visible (issue #37) ----------------------------
+
+def test_an_empty_old_value_is_spelled(tmp_path, run, capsys):
+    """`campaign   -> X` had a hole where OLD belongs."""
+    target = tmp_path / "e.yaml"
+    target.write_text('campaign: ""\n', encoding="utf-8")
+    assert run(target, script="campaign -> Woundland\n") == 0
+    assert "campaign  '' -> Woundland" in capsys.readouterr().out
+
+
+def test_an_empty_new_value_is_spelled(tmp_path, run, capsys):
+    """Both halves of the line go through the same rendering."""
+    target = tmp_path / "e.yaml"
+    target.write_text("campaign: Woundland\n", encoding="utf-8")
+    assert run(target, script="campaign -> @E\n\nE\n") == 0
+    assert "Woundland -> ''" in capsys.readouterr().out
+    assert load(target)["campaign"] == ""
+
+
+def test_an_empty_string_is_distinguishable_from_null(tmp_path, run, capsys):
+    target = tmp_path / "e.yaml"
+    target.write_text('a: ""\nb:\n', encoding="utf-8")
+    assert run(target, script="a -> x\nb -> y\n") == 0
+    out = capsys.readouterr().out
+    assert "a  '' -> x" in out
+    assert "b  None -> y" in out
+
+
+def test_json_still_carries_a_bare_empty_string(tmp_path, run, capsys):
+    target = tmp_path / "e.yaml"
+    target.write_text('campaign: ""\n', encoding="utf-8")
+    assert run(target, "--json", script="campaign -> Woundland\n") == 0
+    assert json.loads(capsys.readouterr().out)["records"][0]["old"] == ""
