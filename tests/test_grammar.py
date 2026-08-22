@@ -138,6 +138,50 @@ def test_missing_path_suggests_create(processor):
         paths.resolve_for_write(processor, "hp.currnet")
 
 
+# Issue #19: the reported failure is almost always a wrong parent rather than a
+# new key, and "use --create" is actively harmful advice there - it creates a
+# duplicate shadowing the real nested key. When the leaf exists elsewhere, the
+# error names where, and stops recommending creation.
+def test_wrong_parent_names_the_real_location(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "shapeshifter.xp")
+    message = str(excinfo.value)
+    assert "Did you mean 'xp'?" in message
+    assert "use --create to add it" not in message
+
+
+def test_wrong_parent_lists_several_candidates(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "shapeshifter.current")
+    message = str(excinfo.value)
+    assert "'hp.current'" in message
+    assert "'load.current'" in message
+
+
+def test_near_miss_candidates_are_capped(processor):
+    """Six nodes match `score`; a wall of candidates is not a hint."""
+    hint = paths.near_miss_hint(processor, "nope.score")
+    assert hint.count("'") == 6  # three quoted candidates
+
+
+def test_near_miss_reattaches_a_trailing_index(processor):
+    hint = paths.near_miss_hint(processor, "inventory.gear[0]")
+    assert "'gear[0]'" in hint
+
+
+def test_leaf_found_nowhere_keeps_the_create_advice(processor):
+    with pytest.raises(paths.PathError) as excinfo:
+        paths.resolve_for_write(processor, "hp.currnet")
+    message = str(excinfo.value)
+    assert "use --create to add it" in message
+    assert "Did you mean" not in message
+
+
+def test_near_miss_hint_is_silent_on_wildcards(processor):
+    assert paths.near_miss_hint(processor, "stats.*.nope") == ""
+    assert paths.near_miss_hint(processor, "gear[name=\"two words\"]") == ""
+
+
 # A search value containing spaces must be quoted inside the path: unquoted, the
 # grammar ends the value at the first space and drops the rest, so the search
 # looks for run-together text and matches nothing. That is upstream behaviour we

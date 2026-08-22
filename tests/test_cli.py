@@ -234,6 +234,21 @@ def test_reading_a_missing_path_is_refused(character, run, capsys):
     assert "line 1:" in err
 
 
+def test_reading_a_wrong_parent_names_the_real_location(character, run, capsys):
+    """Issue #19: a read must not be told to fix itself with a write."""
+    assert run(character, script="shapeshifter.xp -> ?\n") == 1
+    err = capsys.readouterr().err
+    assert "Did you mean 'xp'?" in err
+    assert "write first with --create" not in err
+    assert "line 1:" in err
+
+
+def test_create_still_works_on_a_near_miss_path(character, run, capsys):
+    """The hint decorates a refusal; it must not block an explicit --create."""
+    assert run(character, "--create", script="shapeshifter.xp -> =3\n") == 0
+    assert load(character)["shapeshifter"]["xp"] == 3
+
+
 def test_apply_errors_include_script_line_numbers(character, run, capsys):
     """Issue #12: plan/resolve refusals must name the script line."""
     assert run(character, script="xp -> +1\ngear -> sword\n") == 1
