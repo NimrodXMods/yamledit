@@ -159,9 +159,10 @@ def read_op(processor, op, file):
             raise paths.PathError(
                 "{}{}".format(exc, paths.whitespace_hint(op.path))) from exc
         raise paths.PathError(_missing_read_message(
-            op.path, file)) from exc
+            processor, op.path, file)) from exc
     if not matches:
-        raise paths.PathError(_missing_read_message(op.path, file))
+        raise paths.PathError(
+            _missing_read_message(processor, op.path, file))
     return [{
         "op": OP_READ,
         "path": paths.describe(node, op.path),
@@ -169,8 +170,19 @@ def read_op(processor, op, file):
     } for node in matches]
 
 
-def _missing_read_message(path, file):
-    """Read-specific missing-path text with re-prime (reads never create)."""
+def _missing_read_message(processor, path, file):
+    """Read-specific missing-path text with re-prime (reads never create).
+
+    When the leaf key is named elsewhere in the document, the near-miss
+    locations replace the "write first with --create" advice entirely: the
+    caller was looking a value up, and creating an empty key that shadows the
+    real nested one is the last thing a failed read should invite (issue #19).
+    """
+    hint = paths.near_miss_hint(processor, path)
+    if hint:
+        return (
+            "{!r} does not exist in {}.{}{} (reads cannot create; check the "
+            "path)".format(path, file, hint, paths.whitespace_hint(path)))
     return (
         "{!r} does not exist in {}{} (reads cannot create; check the path, "
         "or write first with --create: {} -> =VALUE)".format(

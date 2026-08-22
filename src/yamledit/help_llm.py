@@ -102,7 +102,10 @@ RULES THAT CAUSE REFUSAL (all exit 1)
   Path matches >1 node on a write        -> pass --all
   Path does not exist                    -> pass --create (absolute set only;
                                             a delta or +ITEM has nothing to act
-                                            on and is rejected even with it)
+                                            on and is rejected even with it).
+                                            If the leaf key exists elsewhere
+                                            the error names where - that is a
+                                            wrong parent, not a new key.
   Bare value onto a list                 -> use +ITEM / -ITEM / =VALUE
   Bare value onto a mapping              -> use =VALUE, or edit a key inside it
   Delta onto a non-number                -> not applicable
