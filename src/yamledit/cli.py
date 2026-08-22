@@ -23,70 +23,33 @@ operations are read from stdin, not from the command line. Use:
 or --script FILE. Every line is `PATH -> VALUE`; `PATH -> ?` reads."""
 
 USAGE_EPILOG = """\
-Operations come from stdin, one per line, as `PATH -> VALUE`:
+Operations are read from stdin, one per line, as `PATH -> VALUE`. The quoted
+heredoc is what removes shell quoting from the problem: nothing inside one is
+expanded, so no value ever needs escaping. --script FILE reads the same text,
+for callers without a POSIX shell.
 
     yamledit sheet.yaml <<'EOF'
     hp.current -> -4
-    xp -> +1
-    EOF
-
-The quoted heredoc is what removes shell quoting from the problem: inside it
-nothing is expanded, so no value ever needs escaping. --script FILE reads the
-same text from a file, for callers without a POSIX shell.
-
-PATH accepts the full YAML Path grammar (dot or /slash notation):
-
-    hp.current                     a key
-    fronts[0].dangers[1].checked   list indices, negative indices too
-    stats.*.score                  every immediate child
-    **.name                        deep traversal
-    fronts[name=Ragnar]            search: = ^ $ % < > <= >= =~ , negate with !
-    npcs[has_child(portents)]      search keywords: has_child max min
-                                   distinct unique parent name
-    session_log[0:3]               slices
-    (gear)+(inventory)             collectors: + - &
-    stats."max hp"                 quoted keys; escape with \\.
-
-VALUE rules:
-
-    ?              read the value instead of writing it
-    +N / -N        against a number, adds or subtracts it (hp.current -> -4)
-    +ITEM          against a list, appends
-    -ITEM          against a list, removes the first equal element
-    +{k: v}        inline flow YAML, for appending a short mapping
-    =VALUE         clobber: replace the node outright, including a whole list
-                   or mapping. =[] , ={a: 1} all work. This is the only form
-                   allowed to overwrite a collection.
-    !delete        remove the node entirely (to write the literal string,
-                   clobber it: =!delete)
-    anything else  absolute set, parsed as int/float/bool/null if it looks like
-                   one, otherwise a plain string. Spaces need no quoting.
-
-Blocks and files - the sigil picks the flavour, '<' picks the source:
-
-    @NAME  ... NAME    literal text, verbatim, until a line reading NAME
-    @@NAME ... NAME    the same, but parsed as a YAML document
-    @<FILE             literal text from a file
-    @@<FILE            a YAML document from a file
-
-All four combine with + - and = (gear -> +@@<item.yaml). '<' is the only thing
-that ever means "read a file".
-
-The batch is atomic: if any operation fails, nothing is written.
-
-Examples:
-
-    yamledit sheet.yaml <<'EOF'
-    hp.current -> -4
-    xp -> +1
     gear -> +torch
-    gear -> -rations
-    hp.current -> ?
+    stats."max hp" -> =12
     notes -> @END
     Anything at all: quotes, apostrophes, "colons", # hashes.
     END
+    hp.current -> ?
     EOF
-"""
+
+VALUE is an absolute set unless it is one of: ? (read), ?? (list matching
+paths), +N / -N (numeric delta), +ITEM / -ITEM (list append/remove), =VALUE
+(clobber a whole node), !delete, or @NAME / @@NAME / @<FILE / @@<FILE (a
+literal or parsed block, or a file). A line has no trailing comment.
+PATH is the full YAML Path grammar: {spec_url}
+
+The batch is atomic: if any operation fails, nothing is written.
+
+Full reference - every refusal rule, the output contract, the JSON shape:
+
+    yamledit --help-llm
+""".format(spec_url=help_llm.YAMLPATH_SPEC_URL)
 
 
 def build_parser():
