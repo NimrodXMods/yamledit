@@ -774,6 +774,10 @@ def report(results, args):
     # lines, tells the reader nothing about which path it came from.
     if len(records) == 1 and records[0]["op"] == OP_READ:
         print(records[0]["value"])
+        # Still warned about, on stderr, so the bare stdout value stays
+        # capturable: a read of a document that fails its schema is exactly
+        # the case issue #42 stopped refusing, and it must not go unmentioned.
+        _warn_violations(results)
         return
 
     prefix = "[dry-run] " if args.dry_run else ""
@@ -794,6 +798,10 @@ def report(results, args):
             _render_value(record["old"]), shown, _change_suffix(record)))
         if record["warning"]:
             print("WARNING: {}".format(record["warning"]))
+    _warn_violations(results)
+
+
+def _warn_violations(results):
     for violation in results["schema_violations"]:
         print("WARNING: schema: {}".format(violation), file=sys.stderr)
 
@@ -821,23 +829,14 @@ def finalize(args, data, records):
     a document that was rolled back. A read-only script writes nothing at all,
     so it also fires no hook: there is no new state for one to react to.
     """
-    violations = []
-    if args.schema:
-        try:
-            validator = schema_mod.compile_schema(args.schema)
-        except schema_mod.SchemaError as exc:
-            return fail(
-                "{} (nothing was written)".format(_describe(exc)), args.json)
-        violations = schema_mod.validate(validator, data)
-        if violations and args.schema_mode == "error":
-            return fail(
-                "schema validation failed: {} (fix the document, or "
-                "--schema-mode warn to write anyway; nothing was written)"
-                .format("; ".join(violations)), args.json)
+    read_only = all(r["op"] in (OP_READ, OP_PATHS) for r in records)
+    violations, refusal = _check_schema(args, data, read_only)
+    if refusal is not None:
+        return fail(refusal, args.json)
 
     results = {"records": records, "schema_violations": violations}
 
-    if args.dry_run or all(r["op"] in (OP_READ, OP_PATHS) for r in records):
+    if args.dry_run or read_only:
         report(results, args)
         return 0
 
@@ -855,6 +854,44 @@ def finalize(args, data, records):
 
     report(results, args)
     return 0
+
+
+def _check_schema(args, data, read_only):
+    """Validate if asked to. Returns (violations, refusal-message or None).
+
+    A read-only script is never refused. Validation guards a write, and a
+    script of reads and `??` listings makes none: the document is exactly as it
+    was found, so reporting a violation it already had as a failed operation
+    confuses "your file is invalid" with "your operation was rejected" - and
+    then prints nothing, because a refusal suppresses the answer (issue #42).
+
+    That mattered most where it hurt most. `??` exists to discover what a
+    document may hold, and a file that fails validation is exactly when a
+    caller needs to look inside it. The recovery was to drop --schema, which
+    also drops the schema-defined paths from the listing, so the answer got
+    worse at the moment it mattered. The violations are still reported - as
+    warnings, alongside the answer, rather than instead of it.
+
+    A schema that will not compile is treated the same way on a read, for the
+    same reason: a broken schema file is not a reason to refuse to show a value.
+    """
+    if not args.schema:
+        return [], None
+    try:
+        validator = schema_mod.compile_schema(args.schema)
+    except schema_mod.SchemaError as exc:
+        if read_only:
+            return [_describe(exc)], None
+        return [], "{} (nothing was written)".format(_describe(exc))
+
+    violations = schema_mod.validate(validator, data)
+    if violations and args.schema_mode == "error" and not read_only:
+        # The advice fits only a write, which is now the only case that gets it.
+        return violations, (
+            "schema validation failed: {} (fix the document, or --schema-mode "
+            "warn to write anyway; nothing was written)".format(
+                "; ".join(violations)))
+    return violations, None
 
 
 def use_utf8_output():
