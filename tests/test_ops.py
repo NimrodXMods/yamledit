@@ -90,6 +90,44 @@ def test_inline_flow_mapping_item():
     assert edit.new == [{"session": 4, "title": "Recon"}]
 
 
+# Issue #20: a value opening with '{' or '[' states its intent. Falling back to
+# the raw string stored the malformed text as a list item, and the caller heard
+# about it - if at all - from a schema violation blaming the document, layers
+# away from the stray character that caused it.
+def test_malformed_inline_mapping_is_refused():
+    with pytest.raises(ops.OpError) as excinfo:
+        ops.plan([], '+{session: 4, title: Recon})', "log")
+    message = str(excinfo.value)
+    assert "does not parse" in message
+    assert "+{k: v}" in message
+    assert "'{session: 4, title: Recon})'" in message
+
+
+def test_unterminated_inline_forms_are_refused():
+    with pytest.raises(ops.OpError, match="does not parse"):
+        ops.parse_item("{a: 1")
+    with pytest.raises(ops.OpError, match="does not parse"):
+        ops.parse_item("[a, b")
+
+
+def test_malformed_inline_clobber_is_refused():
+    with pytest.raises(ops.OpError, match="does not parse"):
+        ops.plan(["x"], "={a: 1", "gear")
+
+
+def test_valid_inline_forms_still_parse():
+    assert ops.parse_item("{a: 1}") == {"a": 1}
+    assert ops.parse_item("[a, b]") == ["a", "b"]
+    assert ops.parse_item("{}") == {}
+    assert ops.parse_item("[]") == []
+
+
+def test_a_brace_that_is_not_the_first_character_is_a_string():
+    """The guard keys off the opening character only."""
+    assert ops.parse_item("hp{") == "hp{"
+    assert ops.parse_item("torch [spare]") == "torch [spare]"
+
+
 def test_payload_appends_without_parsing_the_value():
     """Block and file forms arrive already resolved; the operator is all that
     is left in the value, so nothing about the item can be misread as syntax."""

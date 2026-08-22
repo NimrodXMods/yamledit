@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-from conftest import REPO_ROOT, TEMPLATES
+from conftest import EXAMPLE_SCHEMAS, REPO_ROOT, TEMPLATES
 from yamledit import cli, yamlio
 
 
@@ -432,6 +432,39 @@ def test_appending_a_yaml_file_that_is_a_list_is_refused(character, run, tmp_pat
     err = capsys.readouterr().err
     assert "nest the whole document" in err
     assert "=@@<FILE" in err
+
+
+def test_malformed_inline_item_blames_the_value_not_the_schema(
+        character, run, capsys):
+    """Issue #20: the stray ')' is the fault; the schema is not."""
+    before = character.read_bytes()
+    assert run(character, script='gear -> +{name: rope, feet: 50})\n') == 1
+    err = capsys.readouterr().err
+    assert "does not parse" in err
+    assert "schema validation failed" not in err
+    assert "line 1:" in err
+    assert character.read_bytes() == before
+
+
+def test_the_value_error_fires_before_schema_validation(character, run, capsys):
+    """With --schema loaded, the caller must still be pointed at the value."""
+    schema = str(EXAMPLE_SCHEMAS / "character.schema.yaml")
+    assert run(character, "--schema", schema,
+               script='gear -> +{name: rope})\n') == 1
+    err = capsys.readouterr().err
+    assert "does not parse" in err
+    assert "schema" not in err.replace(schema, "")
+
+
+def test_create_refuses_a_malformed_inline_value(character, run, capsys):
+    assert run(character, "--create", script="newthing -> ={a: 1\n") == 1
+    assert "does not parse" in capsys.readouterr().err
+
+
+def test_a_literal_block_still_stores_brace_leading_text(character, run):
+    """The escape hatch the refusal names has to actually work."""
+    assert run(character, script="notes -> @END\n{not: yaml: at all})\nEND\n") == 0
+    assert load(character)["notes"] == "{not: yaml: at all})"
 
 
 def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
