@@ -330,6 +330,16 @@ WARNING: hp.current is at or below 0
 sheet.yaml: notes  hi -> (deleted)
 ```
 
+A value too large to be worth echoing is summarised rather than printed in full — appending
+one item to a list of sixteen prose paragraphs should not cost sixteen paragraphs of output:
+
+```
+sheet.yaml: deeds  [16 items] -> [17 items] (appended {'session': 17, 'deed': 'They sealed the ...)
+```
+
+Small values are untouched, and a read (`path -> ?`) is never summarised — asking for a value
+is asking for all of it. `--json` always carries the full `old` and `new`.
+
 `--json` gives the same information structured, as a single `records` array in script order
 carrying reads and writes together:
 

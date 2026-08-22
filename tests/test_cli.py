@@ -471,6 +471,94 @@ def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
     assert run(character, script="hp -> @END\ntext\nEND\n") == 1
 
 
+# --- output volume (issue #29) -------------------------------------------
+
+LONG_ITEM = ("The party descended into the hollow reach and found the wound "
+             "still bleeding, session {}")
+
+
+def _long_list(target, run, count=16):
+    """A list whose verbatim echo is thousands of characters."""
+    script = "".join(
+        'deeds -> +{{session: {}, deed: "{}"}}\n'.format(n, LONG_ITEM.format(n))
+        for n in range(1, count + 1))
+    target.write_text("deeds: []\n", encoding="utf-8")
+    assert run(target, script=script) == 0
+
+
+def test_appending_to_a_long_list_reports_counts_and_the_new_item(
+        tmp_path, run, capsys):
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script='deeds -> +{session: 17, deed: "done"}\n') == 0
+    out = capsys.readouterr().out
+    assert "[16 items] -> [17 items]" in out
+    assert "(appended" in out
+    assert "session 1," not in out  # no prior item echoed
+    assert len(out) < 300
+
+
+def test_removing_from_a_long_list_names_the_removed_item(
+        tmp_path, run, capsys):
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script='deeds -> -{{session: 1, deed: "{}"}}\n'.format(
+        LONG_ITEM.format(1))) == 0
+    out = capsys.readouterr().out
+    assert "[16 items] -> [15 items]" in out
+    assert "(removed" in out
+
+
+def test_clobbering_a_long_list_reports_both_counts(tmp_path, run, capsys):
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script="deeds -> =[a, b, c]\n") == 0
+    out = capsys.readouterr().out
+    assert "[16 items] -> ['a', 'b', 'c']" in out
+    assert "appended" not in out
+
+
+def test_a_small_list_is_still_echoed_verbatim(character, run, capsys):
+    """The threshold is the whole point: short output was never the problem."""
+    assert run(character, script="gear -> +torch\n") == 0
+    assert "[] -> ['torch']" in capsys.readouterr().out
+
+
+def test_a_long_scalar_is_truncated_with_its_length(character, run, capsys):
+    text = "word " * 60
+    assert run(character, script="notes -> {}\n".format(text.strip())) == 0
+    out = capsys.readouterr().out
+    assert "chars)" in out
+    assert len(out) < 200
+
+
+def test_json_still_carries_every_item(tmp_path, run, capsys):
+    """--json is the full-fidelity escape hatch, which is why there is no flag."""
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, "--json",
+               script='deeds -> +{session: 17, deed: "done"}\n') == 0
+    record = json.loads(capsys.readouterr().out)["records"][0]
+    assert len(record["old"]) == 16
+    assert len(record["new"]) == 17
+    assert record["new"][0]["deed"] == LONG_ITEM.format(1)
+
+
+def test_a_read_is_never_summarised(tmp_path, run, capsys):
+    """Asking for a value is asking for all of it."""
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script="deeds -> ?\n") == 0
+    out = capsys.readouterr().out
+    assert LONG_ITEM.format(1) in out
+    assert "items]" not in out
+
+
 # --- fresh containers (issue #28) ----------------------------------------
 
 def test_subkey_of_an_item_appended_in_the_same_batch_needs_no_create(
