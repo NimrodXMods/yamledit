@@ -147,7 +147,7 @@ yamledit sheet.yaml <<'EOF'
 xp -> +100
 hp.currnet -> 5
 EOF
-# ERROR: 'hp.currnet' does not exist (use --create to add it)
+# ERROR: 'hp.currnet' does not exist, but 'hp' does - this would add a new key to it (use --create)
 # ...and xp was NOT incremented.
 ```
 
@@ -299,7 +299,9 @@ Deleting through a multi-match path still needs `--all`, and deletes are atomic 
 ### Why `--create` and `--all` are opt-in
 
 Both defaults exist to catch typos. Without `--create`, `hp.currnet -> 5` is an error instead
-of a brand-new field nobody notices. Without `--all`, `stats.*.score -> 12` is refused rather
+of a brand-new field nobody notices. The one exception is a container the same script created:
+after `gear -> +{name: torch}`, the line `gear[-1].qty -> 2` needs no flag, because a mapping
+authored two lines ago has no prior shape for a key to be a typo of. Without `--all`, `stats.*.score -> 12` is refused rather
 than quietly rewriting six values at once:
 
 ```bash

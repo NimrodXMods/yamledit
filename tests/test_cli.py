@@ -471,6 +471,60 @@ def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
     assert run(character, script="hp -> @END\ntext\nEND\n") == 1
 
 
+# --- fresh containers (issue #28) ----------------------------------------
+
+def test_subkey_of_an_item_appended_in_the_same_batch_needs_no_create(
+        character, run):
+    """The typo guard cannot catch anything on a mapping the script just made."""
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].qty -> 2\n")) == 0
+    assert load(character)["gear"][-1] == {"name": "torch", "qty": 2}
+
+
+def test_freshness_nests(character, run):
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].detail -> ={sturdy: true}\n"
+        "gear[-1].detail.weight -> 1\n")) == 0
+    assert load(character)["gear"][-1]["detail"] == {"sturdy": True, "weight": 1}
+
+
+def test_a_clobbered_container_is_fresh_too(character, run):
+    assert run(character, script="hp -> ={current: 5}\nhp.max -> 10\n") == 0
+    assert load(character)["hp"] == {"current": 5, "max": 10}
+
+
+def test_freshness_does_not_leak_to_other_containers(character, run, capsys):
+    """An append elsewhere must not license a typo on a pre-existing mapping."""
+    before = character.read_bytes()
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "load.currnet -> 3\n")) == 1
+    assert "--create" in capsys.readouterr().err
+    assert character.read_bytes() == before
+
+
+def test_a_missing_top_level_key_is_still_refused(character, run):
+    assert run(character, script="gear -> +{name: torch}\nnewthing -> 3\n") == 1
+
+
+def test_a_fresh_parent_does_not_license_a_delta(character, run, capsys):
+    """create()'s own refusals still apply; only the flag requirement lifts."""
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].qty -> +1\n")) == 1
+    assert "absolute value" in capsys.readouterr().err
+
+
+def test_an_auto_create_still_reports_op_create(character, run, capsys):
+    assert run(character, "--json", script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].qty -> 2\n")) == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    assert [r["op"] for r in records] == ["append", "create"]
+
+
 # --- create --------------------------------------------------------------
 
 def test_create_adds_a_nested_key(character, run):

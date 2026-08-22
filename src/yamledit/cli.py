@@ -204,18 +204,50 @@ def apply_ops(args, processor, operations):
     through simply means the mutated document is discarded unwritten.
     """
     records = []
+    #: Identities of the containers this batch itself put into the document.
+    #: A new key under one of them needs no --create (issue #28): the typo
+    #: guard exists to stop `pause_state.situatoin` becoming a field, and a
+    #: mapping the script authored two lines ago has no prior shape for a key
+    #: to be a typo of. Identity, not path text, is what is tracked, so a
+    #: mis-split path can only fail closed.
+    fresh = set()
 
     for op in operations:
         try:
-            records.extend(_apply_one(args, processor, op))
+            new_records = _apply_one(args, processor, op, fresh)
         except (paths.PathError, ops.OpError) as exc:
             # Issue #12: every apply-loop failure names its script line.
             raise _with_line(op.line, exc) from exc
+        records.extend(new_records)
 
     return records
 
 
-def _apply_one(args, processor, op):
+def _remember_fresh(fresh, value):
+    """Note a container the batch just put into the document, by identity.
+
+    The value has to come from the live document, not from a record: records
+    carry schema_mod.to_plain() copies, whose ids belong to throwaway objects.
+    """
+    if isinstance(value, (dict, list)):
+        fresh.add(id(value))
+
+
+def _parent_is_fresh(processor, path, fresh):
+    """True when `path` would add a key to a container this batch created."""
+    parent = paths.parent_of(path)
+    if not parent:
+        return False
+    try:
+        matches = paths.resolve(processor, parent, mustexist=True)
+    except paths.PathError:
+        return False
+    if len(matches) != 1:
+        return False
+    return id(paths.value_of(matches[0])) in fresh
+
+
+def _apply_one(args, processor, op, fresh=()):
     """Apply a single operation; raises without a line prefix (caller adds it)."""
     reason = paths.invalid_path_reason(op.path)
     if reason is not None:
@@ -232,9 +264,13 @@ def _apply_one(args, processor, op):
         # --create is only for paths that truly do not exist. Multi-match
         # refusals are also PathError; treating them as create would bypass
         # --all and rewrite every match via set_value (issue #10).
-        if not args.create or not _looks_like_missing_path(exc):
+        if not _looks_like_missing_path(exc):
             raise
-        return [create(args, processor, op)]
+        if not args.create and not _parent_is_fresh(processor, op.path, fresh):
+            raise
+        record = create(args, processor, op)
+        _remember_fresh(fresh, record["new"])
+        return [record]
 
     if raw_value == ops.DELETE_SENTINEL:
         return delete_matches(processor, matches, op.path)
@@ -244,6 +280,11 @@ def _apply_one(args, processor, op):
         edit = ops.plan(node.node, raw_value,
                         paths.describe(node, op.path), op.payload)
         edit.commit(node)
+        if edit.op == ops.OP_APPEND:
+            # The appended item is what is new, not the list around it.
+            _remember_fresh(fresh, node.node[-1])
+        elif edit.op == ops.OP_SET:
+            _remember_fresh(fresh, edit.new)
         records.append({
             "op": edit.op,
             "path": edit.path,

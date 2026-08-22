@@ -160,13 +160,13 @@ def near_miss_hint(processor, path, limit=3):
         return ""
 
 
-def _leaf_of(path):
-    """Split `path` into (leaf key, trailing suffix), or ("", "") if unusable.
+def _split_last_segment(path):
+    """Split `path` into (everything before the last key, key, trailing suffix).
 
-    `class_features.spells.prepared_spells[0]` -> ("prepared_spells", "[0]"),
-    because the leaf is what a deep search can look for and the suffix is what
-    has to be re-attached to make the suggestion directly usable. A wildcard or
-    search segment has no single leaf to search for, hence the reject test.
+    `class_features.spells.prepared_spells[0]` ->
+    ("class_features.spells", "prepared_spells", "[0]"). One splitter serves
+    both callers below, so a near-miss hint and a parent lookup can never
+    disagree about where the last segment starts.
     """
     head, suffix = path, ""
     while head.endswith("]"):
@@ -175,10 +175,41 @@ def _leaf_of(path):
             break
         suffix = head[opened:] + suffix
         head = head[:opened]
-    leaf = re.split(r"[./]", head)[-1]
+    match = re.search(r"[./]", head[::-1])
+    if match is None:
+        return "", head, suffix
+    cut = len(head) - match.start() - 1
+    return head[:cut], head[cut + 1:], suffix
+
+
+def _leaf_of(path):
+    """Split `path` into (leaf key, trailing suffix), or ("", "") if unusable.
+
+    The leaf is what a deep search can look for and the suffix is what has to be
+    re-attached to make a suggestion directly usable. A wildcard or search
+    segment has no single leaf to search for, hence the reject test.
+    """
+    _, leaf, suffix = _split_last_segment(path)
     if not leaf or not re.match(r"^[\w-]+$", leaf):
         return "", ""
     return leaf, suffix
+
+
+def parent_of(path):
+    """The path of the container `path` sits in, or "" when there is none.
+
+    `a.b[0].c` -> `a.b[0]`, `a[0]` -> `a`, `top` -> "". Used to ask whether the
+    thing a missing leaf would be added to is a container this batch just made
+    (issue #28), so a wrong answer must fail closed: callers compare the
+    resolved node by identity, never by this string.
+    """
+    head, key, suffix = _split_last_segment(path)
+    if suffix and key:
+        # A trailing index makes the keyed node itself the parent: the parent
+        # of `list[0]` is `list`, not the mapping `list[0]` lives beside.
+        return "{}{}{}".format(head + "." if head else "", key,
+                               suffix[:suffix.rfind("[")])
+    return head
 
 
 def missing_write_message(processor, path):
@@ -193,8 +224,24 @@ def missing_write_message(processor, path):
         return ("{!r} does not exist.{}{} (use --create only if you intend to "
                 "add a genuinely new key)".format(
                     path, hint, whitespace_hint(path)))
+    parent = parent_of(path)
+    if parent and _resolves_to_one(processor, parent):
+        # "use --create to add it" reads as though the parent were missing too.
+        # It is not: only the leaf is new, which is a different mistake to look
+        # for and a different thing to confirm before passing the flag.
+        return ("{!r} does not exist, but {!r} does - this would add a new key "
+                "to it (use --create){}".format(
+                    path, parent, whitespace_hint(path)))
     return "{!r} does not exist (use --create to add it){}".format(
         path, whitespace_hint(path))
+
+
+def _resolves_to_one(processor, path):
+    """True when `path` matches exactly one node. Never raises."""
+    try:
+        return len(resolve(processor, path, mustexist=True)) == 1
+    except Exception:  # noqa: BLE001 - a message detail must not become the error
+        return False
 
 
 def resolve_for_write(processor, path, allow_multi=False):

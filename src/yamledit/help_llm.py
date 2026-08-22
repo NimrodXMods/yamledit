@@ -109,7 +109,9 @@ RULES THAT CAUSE REFUSAL (all exit 1)
                                             on and is rejected even with it).
                                             If the leaf key exists elsewhere
                                             the error names where - that is a
-                                            wrong parent, not a new key.
+                                            wrong parent, not a new key. No
+                                            flag is needed to add keys to a
+                                            container an earlier line created.
   Bare value onto a list                 -> use +ITEM / -ITEM / =VALUE
   Bare value onto a mapping              -> use =VALUE, or edit a key inside it
   Delta onto a non-number                -> not applicable
