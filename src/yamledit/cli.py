@@ -725,6 +725,13 @@ def _render_value(value):
     (issue #39). Multi-line prose is not an edge case either: the literal block
     form exists to write it.
     """
+    if value == "" and isinstance(value, str):
+        # The only value that renders as absence, leaving `campaign   -> X`
+        # with a hole where OLD belongs - indistinguishable from a null, or
+        # from something having gone wrong producing it. Spelled the way it
+        # would be written back into the file (issue #37). Filling in a
+        # template is exactly the run where every OLD is empty.
+        return "''"
     text = str(value)
     lines = text.splitlines() or [""]
     # A single line with a trailing newline is still one line. Block payloads

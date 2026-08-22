@@ -233,3 +233,50 @@ def test_a_longer_question_run_is_an_ordinary_value():
     op = parse("note -> ???\n")[0]
     assert op.kind == script.WRITE
     assert op.value == "???"
+
+
+# --- a @@ body that is really prose (issue #34) --------------------------
+
+PROSE = ('pause_state.situation -> @@SIT\n'
+         'Night. The party cracked the seal.\n'
+         'The Wound "knows" it. Next: they must run.\n'
+         'SIT\n')
+
+
+def _prose_error():
+    with pytest.raises(script.ScriptError) as caught:
+        parse(PROSE)
+    return str(caught.value)
+
+
+def test_a_prose_body_under_two_sigils_names_the_one_sigil_form():
+    """The fix is dropping a sigil, which the raw parser error never said."""
+    message = _prose_error()
+    assert "one @ instead of two" in message
+    assert "@END ... END" in message
+
+
+def test_it_still_says_what_the_parser_objected_to():
+    assert "mapping values are not allowed here" in _prose_error()
+
+
+def test_it_does_not_suggest_escaping():
+    """The sigils are orthogonal axes; nothing inside a block needs escaping."""
+    message = _prose_error().lower()
+    assert "escap" not in message and "quote" not in message
+
+
+def test_the_caret_diagram_is_gone():
+    """ruamel's multi-line diagram names '<unicode string>', which is noise."""
+    message = _prose_error()
+    assert "<unicode string>" not in message
+    assert "^" not in message
+
+
+def test_the_line_number_survives():
+    assert _prose_error().startswith("line 1:")
+
+
+def test_a_genuine_yaml_body_still_parses():
+    op = parse("stats -> @@S\nstr: 16\ndex: 12\nS\n")[0]
+    assert op.payload == {"str": 16, "dex": 12}

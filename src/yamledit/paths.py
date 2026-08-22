@@ -182,11 +182,45 @@ def _paths_for_keys(known, keys, suffix, path, limit):
     for key in keys:
         for described in known.get(key, ()):
             found = "{}{}".format(described, suffix)
-            if found != path and found not in candidates:
+            if (found != path and found not in candidates
+                    and not _is_sibling_record(path, found)):
                 candidates.append(found)
             if len(candidates) == limit:
                 return candidates
     return candidates
+
+
+def _is_sibling_record(path, candidate):
+    """True when `candidate` is the same field on a *different* item of the
+    same list, which is never what the caller meant (issue #33).
+
+    `npcs[name=Sahl].disposition` failing because only Telchar has one must not
+    suggest `npcs[0].disposition`: a caller following that hint writes Sahl's
+    value onto Telchar - the wrong-record write the guards exist to prevent,
+    arriving through the hint rather than around it. Suppressed here, the
+    refusal falls through to the "parent exists, this would add a key to it"
+    wording, which names --create and points at the right record.
+
+    Deliberately narrower than reordering missing_write_message's branches,
+    which is the other fix the issue offers: the parent of a plain typo
+    (`hp.currnet`) also resolves, so ordering by that would suppress the
+    same-parent suggestions issue #19 exists to give. Only a sibling *within
+    one list* is refused, so a genuine wrong-parent hint across two different
+    containers still gets through.
+    """
+    here, there = parent_of(path), parent_of(candidate)
+    if here == there:
+        return False
+    here_list, there_list = _list_base(here), _list_base(there)
+    return here_list is not None and here_list == there_list
+
+
+def _list_base(path):
+    """The list a `list[...]` element belongs to, or None if not an element."""
+    if not path.endswith("]"):
+        return None
+    opened = path.rfind("[")
+    return path[:opened] if opened > 0 else None
 
 
 def document_entries(processor):
