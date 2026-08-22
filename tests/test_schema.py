@@ -174,3 +174,18 @@ def test_a_ref_cycle_terminates():
     schema = {"definitions": {"loop": {"$ref": "#/definitions/loop"}},
               "properties": {"x": {"$ref": "#/definitions/loop"}}}
     assert list(schema_mod.paths_under(schema, schema, "")) == [("x", "")]
+
+
+def test_to_plain_spells_a_date_without_inventing_a_time():
+    """isoformat() on a date-only scalar reports a midnight it never had."""
+    from yamledit import yamlio
+    doc = yamlio.get_editor().load(
+        "a: 2026-08-22\nb: 2026-08-22T04:00:00Z\n")
+    assert schema_mod.to_plain(doc) == {
+        "a": "2026-08-22", "b": "2026-08-22T04:00:00Z"}
+
+
+def test_to_plain_reaches_dates_inside_containers():
+    from yamledit import yamlio
+    doc = yamlio.get_editor().load("log:\n  - when: 2026-08-22\n")
+    assert schema_mod.to_plain(doc) == {"log": [{"when": "2026-08-22"}]}

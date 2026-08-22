@@ -5,6 +5,7 @@ has no comment-preserving mode at all: GM annotations were silently eaten on eve
 write and multi-line prose came back as escaped quoted strings that degraded a
 little more each time. Everything here exists to make a write lossless.
 """
+import datetime
 import os
 import tempfile
 
@@ -33,6 +34,95 @@ def get_editor():
     add a `---` marker to files that never had one.
     """
     return Parsers.get_yaml_editor(explicit_start=False)
+
+
+#: ruamel spells a date-only scalar with a dedicated class that nonetheless
+#: subclasses datetime, so `isinstance(v, datetime.date)` cannot tell a date
+#: from a timestamp - both answer True, and so does the datetime check the
+#: obvious ordering would try first. The class is the only honest signal.
+#: Imported defensively: it is a patch class inside yamlpath rather than part
+#: of its API, so a dependency bump could move it, and losing the distinction
+#: should degrade to "everything is a timestamp" rather than fail to import.
+try:
+    from yamlpath.patches.timestamp import AnchoredDate as _DateOnly
+except ImportError:  # pragma: no cover - depends on yamlpath internals
+    _DateOnly = None
+
+
+def is_temporal(value):
+    """True for a YAML date or timestamp scalar."""
+    return isinstance(value, (datetime.date, datetime.datetime))
+
+
+def is_date_only(value):
+    """True for `2026-08-22`, false for `2026-08-22T04:00:00`."""
+    if _DateOnly is not None and isinstance(value, _DateOnly):
+        return True
+    return (isinstance(value, datetime.date)
+            and not isinstance(value, datetime.datetime))
+
+
+def spell(value):
+    """A temporal scalar as the document writes it.
+
+    `.isoformat()` on a date-only scalar returns `2026-08-22T00:00:00`, because
+    the object really is a datetime underneath. Reading that back gave a caller
+    a value that is not what the file says and that writes back as a different
+    type (issue #40).
+    """
+    if is_date_only(value):
+        return value.date().isoformat()
+    return "{}{}".format(value.isoformat(), _tz_suffix(value) or "")
+
+
+def _tz_meta(value):
+    """ruamel's round-trip metadata for a timestamp, or an empty mapping."""
+    meta = getattr(value, "_yaml", None)
+    return meta if isinstance(meta, dict) else {}
+
+
+def _tz_suffix(value):
+    """The zone as the document spells it (`Z`, `+05:30`), or None.
+
+    ruamel leaves tzinfo None and records the zone here instead, so isoformat()
+    alone silently drops it. This reports the zone the document currently
+    holds, deliberately not the one ruamel will write: an offset-zoned stamp
+    drifts by its own offset on every save, untouched keys included, which is
+    an upstream round-trip bug and not something a read should bake in - a read of `...T04:00:00Z` came back without the
+    Z, and writing that back changed the file while reporting a no-op, which is
+    issue #40 arriving by a second route.
+    """
+    return _tz_meta(value).get("tz")
+
+
+
+def parse_like(text, old_value):
+    """Re-parse `text` as the same temporal type as `old_value`, or None.
+
+    This is what keeps a date lossless across read-then-write-back. The value
+    grammar has no date literal and is not gaining one: `2026-08-22` is still
+    the string it always was, *except* when it lands on a node the document
+    already holds a date in, where preserving the existing type is the same
+    principle as preserving a comment or an empty collection's flow style.
+
+    Parsing is delegated to ruamel rather than pattern-matched, so exactly the
+    spellings YAML calls dates are the ones accepted here. A caller who wants
+    a date field to genuinely become a string still has the literal-text
+    payload form (`path -> @END ... END`), which never reaches this path.
+    """
+    if not is_temporal(old_value) or not isinstance(text, str):
+        return None
+    if "\n" in text or not text.strip():
+        return None
+    try:
+        parsed = get_editor().load("v: {}".format(text))["v"]
+    except Exception:  # noqa: BLE001 - anything unparseable is simply not a date
+        return None
+    if not is_temporal(parsed):
+        return None
+    if is_date_only(parsed) != is_date_only(old_value):
+        return None
+    return parsed
 
 
 def load(file_path, editor=None):

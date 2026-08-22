@@ -10,6 +10,8 @@ anything has been modified.
 """
 from ruamel.yaml import YAML
 
+from yamledit import yamlio
+
 
 #: Prefix that makes an assignment explicit enough to overwrite a collection.
 CLOBBER_PREFIX = "="
@@ -182,6 +184,8 @@ def plan(old_value, raw_value, path_label, payload=None):
                      else parse_item(strip_clobber(raw_value)))
         if payload is not None:
             _refuse_payload_type_flip(old_value, payload, path_label)
+        else:
+            new_value = _keep_temporal_type(old_value, new_value)
         return Edit(path_label, old_value, new_value,
                     _zero_warning(new_value, path_label), op=OP_SET)
 
@@ -218,11 +222,30 @@ def plan(old_value, raw_value, path_label, payload=None):
         new_value = old_value + delta
         op = OP_DELTA
     else:
-        new_value = parse_value(raw_value)
+        new_value = _keep_temporal_type(old_value, parse_value(raw_value))
         op = OP_SET
 
     return Edit(path_label, old_value, new_value,
                 _zero_warning(new_value, path_label), op=op)
+
+
+def _keep_temporal_type(old_value, new_value):
+    """Store a date back onto a date, rather than a string that looks like one.
+
+    Reading `2026-08-22` and writing the same text back used to replace the
+    date with a quoted string, and the report called it a no-op because both
+    halves rendered identically (issue #40). The value grammar still has no
+    date literal - this only fires where the document already holds a date or
+    timestamp, preserving the type that is there for the same reason a write
+    preserves comments and quoting.
+
+    A payload never reaches here, so `path -> @END ... END` remains the way to
+    make a date field genuinely become a string.
+    """
+    if not isinstance(new_value, str):
+        return new_value
+    parsed = yamlio.parse_like(new_value, old_value)
+    return new_value if parsed is None else parsed
 
 
 def _refuse_payload_type_flip(old_value, payload, path_label):

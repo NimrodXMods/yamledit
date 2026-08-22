@@ -16,10 +16,10 @@ rpds-py, which ships as a compiled Rust wheel built per interpreter and platform
 and that would break the "one file that runs on whatever Python is present"
 property the bundled builds depend on.
 """
-import datetime
 import json
 import re
 
+from yamledit import yamlio
 from yamledit.yamlio import MISSING_DEPS_MSG
 
 try:
@@ -44,8 +44,11 @@ def to_plain(node):
         return {str(key): to_plain(value) for key, value in node.items()}
     if isinstance(node, (list, tuple)):
         return [to_plain(value) for value in node]
-    if isinstance(node, (datetime.datetime, datetime.date)):
-        return node.isoformat()
+    if yamlio.is_temporal(node):
+        # spell() rather than isoformat(): a date-only scalar is a datetime
+        # underneath, and isoformat() invents a midnight time for it that the
+        # document never had (issue #40).
+        return yamlio.spell(node)
     if isinstance(node, str):
         return str(node)
     return node
@@ -61,7 +64,6 @@ def load_schema(schema_path):
             schema_path, exc)) from exc
 
     if schema_path.lower().endswith((".yaml", ".yml")):
-        from yamledit import yamlio
         try:
             return to_plain(yamlio.get_editor().load(text))
         except Exception as exc:  # noqa: BLE001 - ruamel raises several types
