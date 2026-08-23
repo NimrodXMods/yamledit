@@ -4,6 +4,7 @@ The predecessor round-tripped through PyYAML, which silently ate every comment
 and turned multi-line prose into escaped one-liners. These tests exist so that
 can never regress.
 """
+
 from yamledit import yamlio
 
 
@@ -51,7 +52,8 @@ def test_multiline_string_becomes_a_block_scalar(tmp_path, run):
     entry = tmp_path / "entry.yaml"
     entry.write_text(
         "session: 4\nrecap: |\n  They crossed the bridge.\n  It collapsed.\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
 
     assert run(document, script="log -> +@@<{}\n".format(entry)) == 0
 
@@ -71,6 +73,7 @@ def test_multiline_string_becomes_a_block_scalar(tmp_path, run):
 # (github.com/NimrodXMods/yamledit/issues/2), which is why these go end-to-end
 # through the CLI and re-load the result rather than asserting on a string.
 
+
 def emptying(tmp_path, run, source, script):
     document = tmp_path / "d.yaml"
     document.write_text(source, encoding="utf-8")
@@ -80,11 +83,13 @@ def emptying(tmp_path, run, source, script):
 
 def test_emptying_a_commented_list_leaves_valid_yaml(tmp_path, run):
     document = emptying(
-        tmp_path, run,
+        tmp_path,
+        run,
         "custom_moves:                 # list of {trigger, effect}\n"
         "  - {trigger: x, effect: y}\n"
         "other_field: hello\n",
-        "custom_moves[0] -> !delete\n")
+        "custom_moves[0] -> !delete\n",
+    )
 
     reloaded = yamlio.load(document)  # would raise on the corrupted output
     assert reloaded["custom_moves"] == []
@@ -94,9 +99,11 @@ def test_emptying_a_commented_list_leaves_valid_yaml(tmp_path, run):
 
 def test_emptying_a_commented_mapping_leaves_valid_yaml(tmp_path, run):
     document = emptying(
-        tmp_path, run,
+        tmp_path,
+        run,
         "cfg:                  # a mapping\n  a: 1\nother_field: hello\n",
-        "cfg.a -> !delete\n")
+        "cfg.a -> !delete\n",
+    )
 
     reloaded = yamlio.load(document)
     assert reloaded["cfg"] == {}
@@ -106,9 +113,11 @@ def test_emptying_a_commented_mapping_leaves_valid_yaml(tmp_path, run):
 def test_emptying_a_list_by_item_removal_leaves_valid_yaml(tmp_path, run):
     """The other route to an empty list: -ITEM rather than !delete."""
     document = emptying(
-        tmp_path, run,
+        tmp_path,
+        run,
         "gear:                 # carried\n  - rope\nother_field: hello\n",
-        "gear -> -rope\n")
+        "gear -> -rope\n",
+    )
 
     assert yamlio.load(document)["gear"] == []
 
@@ -118,12 +127,19 @@ def test_the_full_issue_2_sequence_across_two_invocations(tmp_path, run):
     document = tmp_path / "mini.yaml"
     document.write_text(
         "custom_moves: []              # list of {trigger, effect}\n"
-        "other_field: hello\n", encoding="utf-8")
+        "other_field: hello\n",
+        encoding="utf-8",
+    )
 
-    assert run(document, "--create",
-               script='custom_moves -> +{trigger: "x", effect: "y"}\n') == 0
-    assert run(document, "--create",
-               script="custom_moves[0] -> !delete\n") == 0
+    assert (
+        run(
+            document,
+            "--create",
+            script='custom_moves -> +{trigger: "x", effect: "y"}\n',
+        )
+        == 0
+    )
+    assert run(document, "--create", script="custom_moves[0] -> !delete\n") == 0
 
     assert yamlio.load(document)["other_field"] == "hello"
 
@@ -131,12 +147,27 @@ def test_the_full_issue_2_sequence_across_two_invocations(tmp_path, run):
 def test_a_non_empty_list_keeps_its_block_style(tmp_path, run):
     """The fix must apply only when the collection is actually empty."""
     document = emptying(
-        tmp_path, run,
+        tmp_path,
+        run,
         "gear:                 # carried\n  - rope\n  - torch\nother: hi\n",
-        "gear -> -rope\n")
+        "gear -> -rope\n",
+    )
 
     text = document.read_text(encoding="utf-8")
     assert "- torch" in text, text  # still block style, not flow
+
+
+def test_an_emptied_collection_with_no_explicit_style_still_flows():
+    """A built-or-moved collection can carry flow_style None rather than an
+    explicit False; the guard must not depend on which of the two it is.
+    Not reachable through the CLI - loading always sets an explicit flag -
+    which is exactly why it is pinned here instead."""
+    from ruamel.yaml.comments import CommentedSeq
+
+    seq = CommentedSeq()
+    assert seq.fa.flow_style() is None  # the state the old guard missed
+    yamlio.flow_empty_collections(seq)
+    assert seq.fa.flow_style() is True
 
 
 def test_write_is_atomic_and_leaves_no_temp_files(character, run):
@@ -175,7 +206,8 @@ def test_timestamps_survive_an_unrelated_edit(tmp_path, run):
     target = _timestamps(tmp_path)
     assert run(target, script="counter -> 2\n") == 0
     assert target.read_text(encoding="utf-8") == TIMESTAMPS.replace(
-        "counter: 1", "counter: 2")
+        "counter: 1", "counter: 2"
+    )
 
 
 def test_timestamps_do_not_drift_across_repeated_writes(tmp_path, run):
@@ -184,7 +216,8 @@ def test_timestamps_do_not_drift_across_repeated_writes(tmp_path, run):
     for _ in range(5):
         assert run(target, script="counter -> +1\n") == 0
     assert target.read_text(encoding="utf-8") == TIMESTAMPS.replace(
-        "counter: 1", "counter: 6")
+        "counter: 1", "counter: 6"
+    )
 
 
 def test_a_zoned_timestamp_reads_as_the_document_spells_it(tmp_path, run, capsys):

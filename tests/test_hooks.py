@@ -1,4 +1,5 @@
 """Post-write hooks: when they fire, what they receive, and how they fail."""
+
 import json
 import shutil
 import subprocess
@@ -16,9 +17,13 @@ RECORDER = FIXTURES / "record.py"
 
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch):
-    for name in (config_mod.ENV_CONFIG, config_mod.ENV_NO_CONFIG,
-                 config_mod.ENV_NO_HOOK, config_mod.ENV_SHOW_CONFIG,
-                 "YAMLEDIT_HOOK"):
+    for name in (
+        config_mod.ENV_CONFIG,
+        config_mod.ENV_NO_CONFIG,
+        config_mod.ENV_NO_HOOK,
+        config_mod.ENV_SHOW_CONFIG,
+        "YAMLEDIT_HOOK",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -41,14 +46,14 @@ def workspace(tmp_path, monkeypatch):
     workspace.document = document
     workspace.record = record
     workspace.configure = configure
-    workspace.recorded = lambda: json.loads(
-        record.read_text(encoding="utf-8"))
+    workspace.recorded = lambda: json.loads(record.read_text(encoding="utf-8"))
     return workspace
 
 
 def recorder_config(extra=""):
     return "hook:\n  command: [{}, {}]\n{}".format(
-        json.dumps(sys.executable), json.dumps(str(RECORDER)), extra)
+        json.dumps(sys.executable), json.dumps(str(RECORDER)), extra
+    )
 
 
 def test_hook_runs_after_an_edit(workspace, run):
@@ -106,6 +111,14 @@ def test_paths_env_names_only_what_changed(workspace, run):
     assert seen["env"]["YAMLEDIT_PATHS"].splitlines() == ["xp"]
 
 
+def test_paths_env_skips_a_listing_too(workspace, run):
+    """A `??` listing is also read-only; it names nothing that changed."""
+    workspace.configure(recorder_config())
+    run(workspace.document, script="hp -> ??\nxp -> +1\n")
+    seen = workspace.recorded()
+    assert seen["env"]["YAMLEDIT_PATHS"].splitlines() == ["xp"]
+
+
 def test_stdin_payload_matches_json_output(workspace, run, capsys):
     """One contract: --json previews exactly what a hook will receive."""
     workspace.configure(recorder_config())
@@ -151,7 +164,9 @@ def test_failing_hook_warns_but_still_exits_zero(workspace, run, capsys):
     workspace.configure(
         "hook:\n  command: [{}, -c, {}]\n".format(
             json.dumps(sys.executable),
-            json.dumps("import sys; sys.stderr.write('boom'); sys.exit(3)")))
+            json.dumps("import sys; sys.stderr.write('boom'); sys.exit(3)"),
+        )
+    )
     assert run(workspace.document, script="xp -> +1\n") == 0
 
     captured = capsys.readouterr()
@@ -159,6 +174,7 @@ def test_failing_hook_warns_but_still_exits_zero(workspace, run, capsys):
     assert "boom" in captured.err
     # ...and the edit is on disk regardless.
     from yamledit import yamlio
+
     assert yamlio.load(workspace.document)["xp"] == 1
 
 
@@ -171,8 +187,9 @@ def test_missing_hook_command_warns_but_still_exits_zero(workspace, run, capsys)
 def test_hook_timeout_is_killed_and_warned(workspace, run, capsys):
     workspace.configure(
         "hook:\n  command: [{}, -c, {}]\n  timeout: 1\n".format(
-            json.dumps(sys.executable),
-            json.dumps("import time; time.sleep(30)")))
+            json.dumps(sys.executable), json.dumps("import time; time.sleep(30)")
+        )
+    )
     assert run(workspace.document, script="xp -> +1\n") == 0
     assert "timed out" in capsys.readouterr().err
 
@@ -180,7 +197,9 @@ def test_hook_timeout_is_killed_and_warned(workspace, run, capsys):
 def test_hook_ignoring_stdin_is_fine(workspace, run, capsys):
     workspace.configure(
         "hook:\n  command: [{}, -c, {}]\n".format(
-            json.dumps(sys.executable), json.dumps("pass")))
+            json.dumps(sys.executable), json.dumps("pass")
+        )
+    )
     assert run(workspace.document, script="xp -> +1\n") == 0
     assert "WARNING" not in capsys.readouterr().err
 
@@ -193,13 +212,12 @@ def test_hook_result_appears_in_json(workspace, run, capsys):
     assert payload["hook"]["timed_out"] is False
 
 
-def test_relative_hook_command_resolves_from_config_dir(workspace, run,
-                                                        monkeypatch):
+def test_relative_hook_command_resolves_from_config_dir(workspace, run, monkeypatch):
     """The CWD is deliberately elsewhere; the config's directory is what counts."""
     shutil.copy(RECORDER, workspace.dir / "render.py")
     workspace.configure(
-        "hook:\n  command: [{}, render.py]\n".format(
-            json.dumps(sys.executable)))
+        "hook:\n  command: [{}, render.py]\n".format(json.dumps(sys.executable))
+    )
     monkeypatch.chdir(REPO_ROOT)
     assert run(workspace.document, script="xp -> +1\n") == 0
     assert workspace.record.exists()
@@ -208,7 +226,9 @@ def test_relative_hook_command_resolves_from_config_dir(workspace, run,
 def test_string_command_is_split(workspace, run):
     workspace.configure(
         'hook:\n  command: "{} {}"\n'.format(
-            sys.executable.replace("\\", "/"), str(RECORDER).replace("\\", "/")))
+            sys.executable.replace("\\", "/"), str(RECORDER).replace("\\", "/")
+        )
+    )
     assert run(workspace.document, script="xp -> +1\n") == 0
     assert workspace.record.exists()
 
@@ -217,9 +237,9 @@ def test_hook_runs_once_per_invocation_not_per_edit(workspace, run):
     workspace.configure(
         "hook:\n  command: [{}, -c, {}]\n".format(
             json.dumps(sys.executable),
-            json.dumps(
-                "import os;"
-                "open(os.environ['RECORD_TO'], 'a').write('x')")))
+            json.dumps("import os;open(os.environ['RECORD_TO'], 'a').write('x')"),
+        )
+    )
     run(workspace.document, script="xp -> +1\nlevel -> 3\ngear -> +rope\n")
     assert workspace.record.read_text(encoding="utf-8") == "x"
 
@@ -237,11 +257,15 @@ def test_real_recursion_is_bounded(workspace, tmp_path):
         "open({!r}, 'a').write('x')\n"
         "subprocess.run([sys.executable, '-m', 'yamledit', {!r}],\n"
         "               input='level -> +1\\n', text=True)\n".format(
-            str(counter), str(workspace.document)),
-        encoding="utf-8")
+            str(counter), str(workspace.document)
+        ),
+        encoding="utf-8",
+    )
     workspace.configure(
         "hook:\n  command: [{}, {}]\n".format(
-            json.dumps(sys.executable), json.dumps(str(hook))))
+            json.dumps(sys.executable), json.dumps(str(hook))
+        )
+    )
 
     environment = dict(**{k: v for k, v in __import__("os").environ.items()})
     environment["PYTHONPATH"] = str(REPO_ROOT / "src")
@@ -249,8 +273,12 @@ def test_real_recursion_is_bounded(workspace, tmp_path):
     result = subprocess.run(
         [sys.executable, "-m", "yamledit", str(workspace.document)],
         input="xp -> +1\n",
-        capture_output=True, text=True, timeout=60, env=environment,
-        cwd=str(REPO_ROOT))
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=environment,
+        cwd=str(REPO_ROOT),
+    )
 
     assert result.returncode == 0, result.stderr
     assert counter.read_text(encoding="utf-8") == "x"  # exactly one hook run

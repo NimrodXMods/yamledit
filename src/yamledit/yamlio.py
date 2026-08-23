@@ -5,6 +5,7 @@ has no comment-preserving mode at all: GM annotations were silently eaten on eve
 write and multi-line prose came back as escaped quoted strings that degraded a
 little more each time. Everything here exists to make a write lossless.
 """
+
 import datetime
 import os
 import tempfile
@@ -78,11 +79,14 @@ def _represent_timestamp(representer, data):
     except AttributeError:  # pragma: no cover - only for a non-anchored subclass
         anchor = None
     meta = _tz_meta(data)
-    value = (data.date().isoformat() if is_date_only(data)
-             else data.isoformat("T" if meta.get("t") else " "))
+    value = (
+        data.date().isoformat()
+        if is_date_only(data)
+        else data.isoformat("T" if meta.get("t") else " ")
+    )
     return representer.represent_scalar(
-        "tag:yaml.org,2002:timestamp", value + (meta.get("tz") or ""),
-        anchor=anchor)
+        "tag:yaml.org,2002:timestamp", value + (meta.get("tz") or ""), anchor=anchor
+    )
 
 
 if _TimeStamp is not None:  # pragma: no branch - absent only on a moved patch
@@ -101,8 +105,7 @@ def is_date_only(value):
     """True for `2026-08-22`, false for `2026-08-22T04:00:00`."""
     if _DateOnly is not None and isinstance(value, _DateOnly):
         return True
-    return (isinstance(value, datetime.date)
-            and not isinstance(value, datetime.datetime))
+    return isinstance(value, datetime.date) and not isinstance(value, datetime.datetime)
 
 
 def spell(value):
@@ -136,7 +139,6 @@ def _tz_suffix(value):
     issue #40 arriving by a second route.
     """
     return _tz_meta(value).get("tz")
-
 
 
 def parse_like(text, old_value):
@@ -227,7 +229,11 @@ def flow_empty_collections(node):
     else:
         return
 
-    if not len(node) and hasattr(node, "fa") and node.fa.flow_style() is False:
+    # `is not True`, not `is False`: a collection loaded from block style
+    # carries an explicit False, but one built or moved programmatically can
+    # carry None - and an emptied collection must flow either way, before a
+    # ruamel change in that default ever gets a vote.
+    if not len(node) and hasattr(node, "fa") and node.fa.flow_style() is not True:
         node.fa.set_flow_style()
 
     for value in children:
@@ -246,7 +252,8 @@ def save(file_path, data, editor=None):
 
     directory = os.path.dirname(os.path.abspath(file_path)) or "."
     handle, temp_path = tempfile.mkstemp(
-        dir=directory, prefix=".yamledit-", suffix=".tmp")
+        dir=directory, prefix=".yamledit-", suffix=".tmp"
+    )
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
             editor.dump(data, stream)

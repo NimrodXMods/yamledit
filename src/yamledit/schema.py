@@ -16,6 +16,7 @@ rpds-py, which ships as a compiled Rust wheel built per interpreter and platform
 and that would break the "one file that runs on whatever Python is present"
 property the bundled builds depend on.
 """
+
 import json
 import re
 
@@ -60,8 +61,7 @@ def load_schema(schema_path):
         with open(schema_path, "r", encoding="utf-8") as handle:
             text = handle.read()
     except OSError as exc:
-        raise SchemaError("cannot read schema {}: {}".format(
-            schema_path, exc)) from exc
+        raise SchemaError("cannot read schema {}: {}".format(schema_path, exc)) from exc
 
     if schema_path.lower().endswith((".yaml", ".yml")):
         try:
@@ -70,13 +70,15 @@ def load_schema(schema_path):
             # The JSON branch below has always reported a malformed schema as
             # a SchemaError; the YAML branch let ruamel's exception escape all
             # the way out as a traceback.
-            raise SchemaError("schema {} is not valid YAML: {}".format(
-                schema_path, exc)) from exc
+            raise SchemaError(
+                "schema {} is not valid YAML: {}".format(schema_path, exc)
+            ) from exc
     try:
         return json.loads(text)
     except ValueError as exc:
-        raise SchemaError("schema {} is not valid JSON: {}".format(
-            schema_path, exc)) from exc
+        raise SchemaError(
+            "schema {} is not valid JSON: {}".format(schema_path, exc)
+        ) from exc
 
 
 def compile_schema(schema_path):
@@ -85,8 +87,9 @@ def compile_schema(schema_path):
     try:
         return fastjsonschema.compile(schema)
     except Exception as exc:  # noqa: BLE001 - fastjsonschema raises several types
-        raise SchemaError("cannot compile schema {}: {}".format(
-            schema_path, exc)) from exc
+        raise SchemaError(
+            "cannot compile schema {}: {}".format(schema_path, exc)
+        ) from exc
 
 
 def validate(validator, data):
@@ -136,7 +139,8 @@ def node_at(schema, path):
 
     Walks `properties` for a key and `items` for an index, resolving refs as it
     goes. An index is not checked against the document - `[0]`, `[7]` and `[*]`
-    all describe the same item shape.
+    all describe the same item shape. A key no property names can still be
+    described by `patternProperties` or a dict-valued `additionalProperties`.
     """
     node = resolve_ref(schema, schema)
     for index, key in _segments(path):
@@ -146,12 +150,36 @@ def node_at(schema, path):
             node = resolve_ref(schema, node.get("items"))
         else:
             properties = node.get("properties")
-            if not isinstance(properties, dict) or key not in properties:
-                return None
-            node = resolve_ref(schema, properties[key])
+            if isinstance(properties, dict) and key in properties:
+                node = resolve_ref(schema, properties[key])
+            else:
+                node = _open_key_node(schema, node, key)
         if not node:
             return None
     return node or None
+
+
+def _open_key_node(schema, node, key):
+    """The schema for `key` when no explicit property names it.
+
+    `patternProperties` patterns are unanchored per JSON Schema, so they match
+    with `re.search`; the first matching pattern wins and an invalid pattern is
+    skipped rather than fatal. A boolean `additionalProperties` carries no
+    shape information, so it describes nothing.
+    """
+    patterns = node.get("patternProperties")
+    if isinstance(patterns, dict):
+        for pattern, child in patterns.items():
+            try:
+                matched = re.search(pattern, key)
+            except re.error:
+                continue
+            if matched:
+                return resolve_ref(schema, child)
+    additional = node.get("additionalProperties")
+    if isinstance(additional, dict):
+        return resolve_ref(schema, additional)
+    return None
 
 
 def describe_type(node):
@@ -167,8 +195,7 @@ def describe_type(node):
         text = ""
     values = node.get("enum")
     if isinstance(values, list) and 0 < len(values) <= MAX_ENUM_SHOWN:
-        return "{} [{}]".format(
-            text, "|".join(str(value) for value in values)).strip()
+        return "{} [{}]".format(text, "|".join(str(value) for value in values)).strip()
     return text
 
 
@@ -179,6 +206,10 @@ def paths_under(schema, node, prefix, depth=6):
     one the caller can use once an item exists, rather than a notation they
     have to translate. Depth is bounded because a schema may describe a
     recursive shape and this is a listing, not a proof.
+
+    Only `properties` and `items` are listed. Keys described by
+    `patternProperties` or `additionalProperties` resolve through `node_at`
+    but cannot be enumerated: a regex names no concrete path to spell.
     """
     node = resolve_ref(schema, node)
     if not node or depth <= 0:

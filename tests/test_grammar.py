@@ -3,6 +3,7 @@
 These do not re-test yamlpath's own correctness; they prove that yamledit
 actually exposes each segment type through its own resolution layer.
 """
+
 import pytest
 
 from yamledit import paths, yamlio
@@ -101,16 +102,19 @@ def test_scalar_list_self_search(tmp_path):
         "  - Something in the courtyard went quiet\n"
         "  - Tunnel collapsed on purpose\n"
         "  - unrelated river noise\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     proc = paths.build_processor(yamlio.load(document))
     assert values(proc, 'open_threads[.%"courtyard"]') == [
-        "Something in the courtyard went quiet"]
-    assert values(proc, 'open_threads[.^"Tunnel"]') == [
-        "Tunnel collapsed on purpose"]
+        "Something in the courtyard went quiet"
+    ]
+    assert values(proc, 'open_threads[.^"Tunnel"]') == ["Tunnel collapsed on purpose"]
     assert values(proc, 'open_threads[.="unrelated river noise"]') == [
-        "unrelated river noise"]
+        "unrelated river noise"
+    ]
     assert values(proc, 'open_threads[.$"quiet"]') == [
-        "Something in the courtyard went quiet"]
+        "Something in the courtyard went quiet"
+    ]
 
 
 def test_keyless_scalar_search_explains_self_ref_syntax():
@@ -119,7 +123,7 @@ def test_keyless_scalar_search_explains_self_ref_syntax():
     assert reason is not None
     assert "not a valid YAML Path" in reason
     assert "Missing search operand" in reason
-    assert 'list[.%' in reason
+    assert "list[.%" in reason
     assert "'.'" in reason or '"."' in reason or "'.' as the attribute" in reason
 
 
@@ -129,8 +133,9 @@ def test_multi_match_write_is_refused_without_all(processor):
 
 
 def test_multi_match_write_allowed_with_all(processor):
-    assert len(paths.resolve_for_write(
-        processor, "stats.*.score", allow_multi=True)) == 6
+    assert (
+        len(paths.resolve_for_write(processor, "stats.*.score", allow_multi=True)) == 6
+    )
 
 
 def test_missing_path_suggests_create(processor):
@@ -232,7 +237,7 @@ def test_missing_top_level_key_keeps_the_plain_wording(processor):
 
 def test_near_miss_hint_is_silent_on_wildcards(processor):
     assert paths.near_miss_hint(processor, "stats.*.nope") == ""
-    assert paths.near_miss_hint(processor, "gear[name=\"two words\"]") == ""
+    assert paths.near_miss_hint(processor, 'gear[name="two words"]') == ""
 
 
 # A search value containing spaces must be quoted inside the path: unquoted, the
@@ -241,18 +246,22 @@ def test_near_miss_hint_is_silent_on_wildcards(processor):
 # document rather than change, so what is tested here is that the quoted form
 # works and that the unquoted one explains itself.
 
+
 def test_quoted_search_value_with_spaces_matches(tmp_path):
     doc = tmp_path / "m.yaml"
     doc.write_text(
         "monster_types:\n"
         "  - name: Ghoul\n    hp: 10\n"
         "  - name: Wound-grown livestock predator\n    hp: 14\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     proc = paths.build_processor(yamlio.load(doc))
-    assert values(
-        proc, 'monster_types[name="Wound-grown livestock predator"].hp') == [14]
-    assert values(
-        proc, "monster_types[name='Wound-grown livestock predator'].hp") == [14]
+    assert values(proc, 'monster_types[name="Wound-grown livestock predator"].hp') == [
+        14
+    ]
+    assert values(proc, "monster_types[name='Wound-grown livestock predator'].hp") == [
+        14
+    ]
 
 
 def test_unquoted_search_value_with_spaces_explains_itself(processor):
@@ -262,8 +271,13 @@ def test_unquoted_search_value_with_spaces_explains_itself(processor):
 
 def test_whitespace_hint_does_not_fire_on_correct_paths():
     """The hint must stay quiet whenever the spaces actually survived."""
-    for path in ('a[name="two words"]', "a[name='two words']",
-                 '"key with space".sub', "stats.*.score", "fronts[name=Cabal]"):
+    for path in (
+        'a[name="two words"]',
+        "a[name='two words']",
+        '"key with space".sub',
+        "stats.*.score",
+        "fronts[name=Cabal]",
+    ):
         assert paths.whitespace_hint(path) == "", path
 
 
@@ -271,6 +285,7 @@ def test_whitespace_hint_does_not_fire_on_correct_paths():
 # collector segment without regard for the surrounding quotes, so the path
 # shredded into nonsense and failed at resolve time with a bare, message-less
 # NotImplementedError. Quoted punctuation must be literal.
+
 
 @pytest.fixture
 def paren_processor(tmp_path):
@@ -282,26 +297,29 @@ def paren_processor(tmp_path):
         "  - name: Foo, bar\n    hp: 3\n"
         "  - name: Foo )bar\n    hp: 4\n"
         "  - name: Foo (bar\n    hp: 5\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     return paths.build_processor(yamlio.load(doc))
 
 
-@pytest.mark.parametrize("query,expected", [
-    ('items[name="Foo (bar)"].hp', [1]),
-    ("items[name='Foo (bar)'].hp", [1]),
-    (r'items[name="Foo \(bar\)"].hp', [1]),   # the old manual workaround
-    ('items[name="Foo [bar]"].hp', [2]),
-    ('items[name="Foo, bar"].hp', [3]),
-    ('items[name="Foo )bar"].hp', [4]),
-    ('items[name="Foo (bar"].hp', [5]),
-])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ('items[name="Foo (bar)"].hp', [1]),
+        ("items[name='Foo (bar)'].hp", [1]),
+        (r'items[name="Foo \(bar\)"].hp', [1]),  # the old manual workaround
+        ('items[name="Foo [bar]"].hp', [2]),
+        ('items[name="Foo, bar"].hp', [3]),
+        ('items[name="Foo )bar"].hp', [4]),
+        ('items[name="Foo (bar"].hp', [5]),
+    ],
+)
 def test_parens_in_quoted_search_value(paren_processor, query, expected):
     assert values(paren_processor, query) == expected
 
 
 def test_parens_in_quoted_search_value_resolve_for_write(paren_processor):
-    match = paths.resolve_for_write(
-        paren_processor, 'items[name="Foo (bar)"].hp')
+    match = paths.resolve_for_write(paren_processor, 'items[name="Foo (bar)"].hp')
     assert [paths.value_of(nc) for nc in match] == [1]
 
 
@@ -316,6 +334,7 @@ def test_whitespace_hint_stays_quiet_on_paren_paths():
 
 # --- a hint must never name a sibling record (issue #33) -----------------
 
+
 @pytest.fixture
 def roster_processor(tmp_path):
     """Two items in one list differing in which optional fields they carry."""
@@ -328,14 +347,14 @@ def roster_processor(tmp_path):
         "  current: 10\n"
         "pause_state:\n"
         "  notes: later\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     return paths.build_processor(yamlio.load(doc))
 
 
 def test_no_hint_points_at_another_item_of_the_same_list(roster_processor):
     """Following it would write Sahl's value onto Telchar."""
-    assert paths.near_miss_hint(
-        roster_processor, "npcs[name=Sahl].disposition") == ""
+    assert paths.near_miss_hint(roster_processor, "npcs[name=Sahl].disposition") == ""
 
 
 def test_no_hint_points_at_another_index_of_the_same_list(roster_processor):
@@ -345,7 +364,8 @@ def test_no_hint_points_at_another_index_of_the_same_list(roster_processor):
 def test_the_refusal_names_the_right_record_instead(roster_processor):
     """Suppressing the hint falls through to the wording that fits."""
     message = paths.missing_write_message(
-        roster_processor, "npcs[name=Sahl].disposition")
+        roster_processor, "npcs[name=Sahl].disposition"
+    )
     assert "'npcs[name=Sahl]' does" in message
     assert "--create" in message
     assert "npcs[0]" not in message
@@ -359,5 +379,83 @@ def test_a_same_parent_typo_still_gets_its_suggestion(roster_processor):
 
 def test_a_wrong_parent_hint_across_containers_still_works(roster_processor):
     """Only siblings within one list are refused, not every relocation."""
-    assert "'pause_state.notes'" in paths.near_miss_hint(
-        roster_processor, "hp.notes")
+    assert "'pause_state.notes'" in paths.near_miss_hint(roster_processor, "hp.notes")
+
+
+# --- quoted keys: hints must name usable syntax ----------------------------
+
+
+@pytest.fixture
+def spaced_processor(tmp_path):
+    """Keys that only parse when quoted: one with a space, one with an index."""
+    doc = tmp_path / "spaced.yaml"
+    doc.write_text(
+        "stats:\n"
+        '  "max hp": 18\n'
+        "sheet:\n"
+        "  level: 1\n"
+        "pack:\n"
+        '  "two words":\n'
+        "    - torch\n",
+        encoding="utf-8",
+    )
+    return paths.build_processor(yamlio.load(doc))
+
+
+def test_a_quoted_spaced_leaf_gets_its_real_location(spaced_processor):
+    hint = paths.near_miss_hint(spaced_processor, 'sheet."max hp"')
+    assert "'stats.\"max hp\"'" in hint
+
+
+def test_a_quoted_leaf_with_a_trailing_space_still_matches(spaced_processor):
+    """The typo survives the quotes; the suggestion spells it correctly."""
+    hint = paths.near_miss_hint(spaced_processor, 'sheet."max hp "')
+    assert "'stats.\"max hp\"'" in hint
+
+
+def test_a_quoted_leaf_suggestion_is_usable_syntax(spaced_processor):
+    """`stats.max hp` would not parse; the hint has to carry the quotes."""
+    hint = paths.near_miss_hint(spaced_processor, 'sheet."max hp"')
+    assert "stats.max hp" not in hint.replace('stats."max hp"', "")
+
+
+def test_a_quoted_leaf_keeps_its_trailing_index(spaced_processor):
+    hint = paths.near_miss_hint(spaced_processor, 'bag."two words"[0]')
+    assert "'pack.\"two words\"[0]'" in hint
+
+
+def test_an_unquoted_spaced_leaf_stays_silent(spaced_processor):
+    """Without quotes `sheet.max hp` is ambiguous spelling, not a key name."""
+    assert paths.near_miss_hint(spaced_processor, "sheet.max hp") == ""
+
+
+# --- suppression stops at the innermost list (issue #33 boundary) ----------
+
+
+@pytest.fixture
+def nested_processor(tmp_path):
+    """Two npcs, each carrying their own items list."""
+    doc = tmp_path / "nested.yaml"
+    doc.write_text(
+        "npcs:\n"
+        "  - {role: smith, items: [{name: hammer}, {name: tongs}]}\n"
+        "  - {role: innkeeper, items: [{name: lantern}]}\n",
+        encoding="utf-8",
+    )
+    return paths.build_processor(yamlio.load(doc))
+
+
+def test_a_hint_never_names_a_sibling_of_the_same_inner_list(nested_processor):
+    """`npcs[0].items[1].name` is the same-list sibling shape issue #33 bans,
+    one level deeper: following it would write onto Telchar's other item."""
+    hint = paths.near_miss_hint(nested_processor, "npcs[0].items[0].nam")
+    assert "npcs[0].items[1]" not in hint
+
+
+def test_another_outer_item_is_not_treated_as_the_same_list(nested_processor):
+    """_list_base compares the innermost list including its outer index, so
+    Sahl's items are a different container from Telchar's and the cross-npc
+    hint still gets through - the same boundary
+    test_a_wrong_parent_hint_across_containers_still_works pins one level up."""
+    hint = paths.near_miss_hint(nested_processor, "npcs[1].items[0].nam")
+    assert "'npcs[0].items[0].name'" in hint
