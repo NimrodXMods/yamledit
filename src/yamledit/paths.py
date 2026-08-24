@@ -7,6 +7,8 @@ notation, escaping and quoted keys. What it does not give us is any notion of a
 mutation being *unsafe*, because it is a general-purpose query engine. That part
 lives here.
 """
+
+import difflib
 import re
 import types
 
@@ -95,8 +97,10 @@ def whitespace_hint(path):
         return ""
     if " " in rendered or "\\ " in rendered:
         return ""
-    return (" (note: the spaces were dropped - an unquoted search value ends at "
-            "whitespace; quote it inside the path, e.g. [name=\"two words\"])")
+    return (
+        " (note: the spaces were dropped - an unquoted search value ends at "
+        'whitespace; quote it inside the path, e.g. [name="two words"])'
+    )
 
 
 def resolve(processor, path, mustexist=True):
@@ -107,8 +111,7 @@ def resolve(processor, path, mustexist=True):
     (container, key) pair a write needs - so we never re-walk the tree ourselves.
     """
     try:
-        return list(processor.get_nodes(
-            _for_yamlpath(path), mustexist=mustexist))
+        return list(processor.get_nodes(_for_yamlpath(path), mustexist=mustexist))
     except YAMLPathException as exc:
         raise PathError(str(exc)) from exc
     except NotImplementedError as exc:
@@ -120,8 +123,9 @@ def resolve(processor, path, mustexist=True):
         raise PathError(
             "{!r} parsed into a path segment yamlpath cannot resolve; if a "
             "search value contains punctuation, quote it inside the path, "
-            "e.g. [name=\"Foo (bar)\"], and escape a literal ( ) [ ] with a "
-            "backslash".format(path)) from exc
+            'e.g. [name="Foo (bar)"], and escape a literal ( ) [ ] with a '
+            "backslash".format(path)
+        ) from exc
 
 
 def near_miss_hint(processor, path, limit=3):
@@ -142,31 +146,188 @@ def near_miss_hint(processor, path, limit=3):
         leaf, suffix = _leaf_of(path)
         if not leaf:
             return ""
-        matches = resolve(processor, "**." + leaf, mustexist=True)
-        candidates = []
-        for node in matches:
-            found = "{}{}".format(describe(node, ""), suffix)
-            if found and found != path and found not in candidates:
-                candidates.append(found)
-            if len(candidates) == limit:
-                break
+        known = _key_index(processor)
+        candidates = _matches_for_leaf(known, leaf, suffix, path, limit)
+        if not candidates:
+            # The leaf itself is misspelled rather than misplaced, so an exact
+            # match finds nothing: 'campaign_name' where the key is
+            # 'campaign'. Fall back to the closest key names in the document
+            # (issue #27). Second, because an exact hit is always the better
+            # answer.
+            candidates = _fuzzy_matches(known, leaf, suffix, path, limit)
         if not candidates:
             return ""
         if len(candidates) == 1:
             return " Did you mean {!r}?".format(candidates[0])
         return " Did you mean one of: {}?".format(
-            ", ".join(repr(found) for found in candidates))
+            ", ".join(repr(found) for found in candidates)
+        )
     except Exception:  # noqa: BLE001 - a hint must never become the failure
         return ""
 
 
-def _leaf_of(path):
-    """Split `path` into (leaf key, trailing suffix), or ("", "") if unusable.
+def _matches_for_leaf(known, leaf, suffix, path, limit):
+    """Concrete paths whose last segment is exactly `leaf`."""
+    return _paths_for_keys(known, [leaf], suffix, path, limit)
 
-    `class_features.spells.prepared_spells[0]` -> ("prepared_spells", "[0]"),
-    because the leaf is what a deep search can look for and the suffix is what
-    has to be re-attached to make the suggestion directly usable. A wildcard or
-    search segment has no single leaf to search for, hence the reject test.
+
+def _fuzzy_matches(known, leaf, suffix, path, limit):
+    """Concrete paths whose last segment is a near spelling of `leaf`.
+
+    The cutoff is deliberately strict: 'campaign_name' -> 'campaign' scores
+    0.76 and is worth offering, 'xp_total' -> 'xp' scores 0.40 and is noise.
+    """
+    close = difflib.get_close_matches(leaf, list(known), n=limit, cutoff=0.7)
+    return _paths_for_keys(known, close, suffix, path, limit)
+
+
+def _spell_candidate(described):
+    """Quote a candidate's last segment when it is not plain path syntax.
+
+    The document-side index spells keys raw, so a key like `max hp` is stored
+    as `stats.max hp` - which is not what the caller can type. The hint has to
+    name usable syntax: `stats."max hp"`.
+    """
+    head, key, suffix = _split_last_segment(described)
+    if not key or _PLAIN_LEAF_RE.match(key) or suffix:
+        return described
+    if '"' in key and "'" in key:  # no clean quoting; keep the raw spelling
+        return described
+    quote = "'" if '"' in key else '"'
+    return "{}{}{}{}{}".format(head, "." if head else "", quote, key, quote)
+
+
+def _paths_for_keys(known, keys, suffix, path, limit):
+    candidates = []
+    for key in keys:
+        for described in known.get(key, ()):
+            found = "{}{}".format(_spell_candidate(described), suffix)
+            if (
+                found != path
+                and found not in candidates
+                and not _is_sibling_record(path, found)
+            ):
+                candidates.append(found)
+            if len(candidates) == limit:
+                return candidates
+    return candidates
+
+
+def _is_sibling_record(path, candidate):
+    """True when `candidate` is the same field on a *different* item of the
+    same list, which is never what the caller meant (issue #33).
+
+    `npcs[name=Sahl].disposition` failing because only Telchar has one must not
+    suggest `npcs[0].disposition`: a caller following that hint writes Sahl's
+    value onto Telchar - the wrong-record write the guards exist to prevent,
+    arriving through the hint rather than around it. Suppressed here, the
+    refusal falls through to the "parent exists, this would add a key to it"
+    wording, which names --create and points at the right record.
+
+    Deliberately narrower than reordering missing_write_message's branches,
+    which is the other fix the issue offers: the parent of a plain typo
+    (`hp.currnet`) also resolves, so ordering by that would suppress the
+    same-parent suggestions issue #19 exists to give. Only a sibling *within
+    one list* is refused, so a genuine wrong-parent hint across two different
+    containers still gets through.
+    """
+    here, there = parent_of(path), parent_of(candidate)
+    if here == there:
+        return False
+    here_list, there_list = _list_base(here), _list_base(there)
+    return here_list is not None and here_list == there_list
+
+
+def _list_base(path):
+    """The list a `list[...]` element belongs to, or None if not an element."""
+    if not path.endswith("]"):
+        return None
+    opened = path.rfind("[")
+    return path[:opened] if opened > 0 else None
+
+
+def document_entries(processor):
+    """Every path in the document, mapped to the value at it.
+
+    Walked directly rather than queried as `**`, because yamlpath's deep
+    traversal yields only value-bearing leaves: an empty `debilities: []` is
+    invisible to it. Those are exactly the paths that matter here - both for
+    suggesting a key that exists but is empty (issue #27), and for answering
+    "does this already exist?" about one.
+    """
+    found = {}
+
+    def walk(node, prefix):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                here = "{}.{}".format(prefix, key) if prefix else str(key)
+                found[here] = value
+                walk(value, here)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                here = "{}[{}]".format(prefix, index)
+                found[here] = value
+                walk(value, here)
+
+    walk(getattr(processor, "data", None), "")
+    return found
+
+
+def document_paths(processor):
+    """Every path the document contains, containers and empty ones included."""
+    return set(document_entries(processor))
+
+
+def _key_index(processor):
+    """Map every key name in the document to the paths that spell it."""
+    known = {}
+    for path in document_entries(processor):
+        _, key, _ = _split_last_segment(path)
+        if key:
+            known.setdefault(key, []).append(path)
+    return known
+
+
+#: A leaf key that can appear in a path unquoted, as-is.
+_PLAIN_LEAF_RE = re.compile(r"^[\w-]+$")
+
+
+def _unquote(key):
+    """Strip one pair of surrounding quotes, or return the key unchanged."""
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
+        return key[1:-1]
+    return key
+
+
+def _quoted_tail(text):
+    """The (start, quote) of a trailing `"..."` / '...' key span, or None.
+
+    The character before the opening quote has to be a separator; that is what
+    keeps a search value inside a `[...]` suffix (where the brackets were
+    already stripped, leaving `gear[name="two words"`) from being mistaken for
+    a quoted key.
+    """
+    if len(text) < 2 or text[-1] not in "\"'":
+        return None
+    quote = text[-1]
+    opened = text.rfind(quote, 0, len(text) - 1)
+    if opened <= 0 or text[opened - 1] not in "./":
+        return None
+    return opened, quote
+
+
+def _split_last_segment(path):
+    """Split `path` into (everything before the last key, key, trailing suffix).
+
+    `class_features.spells.prepared_spells[0]` ->
+    ("class_features.spells", "prepared_spells", "[0]"). One splitter serves
+    both callers below, so a near-miss hint and a parent lookup can never
+    disagree about where the last segment starts.
+
+    A quoted final key keeps its whole spelling, quotes included: the
+    separator is the dot before the opening quote, never a dot inside the
+    quotes, so `stats."a.b"` splits as ("stats", "\"a.b\"", "") and not at the
+    dot the key itself contains.
     """
     head, suffix = path, ""
     while head.endswith("]"):
@@ -175,10 +336,61 @@ def _leaf_of(path):
             break
         suffix = head[opened:] + suffix
         head = head[:opened]
-    leaf = re.split(r"[./]", head)[-1]
-    if not leaf or not re.match(r"^[\w-]+$", leaf):
+    quoted = _quoted_tail(head)
+    if quoted is not None:
+        opened, _ = quoted
+        return head[:opened].rstrip("./"), head[opened:], suffix
+    match = re.search(r"[./]", head[::-1])
+    if match is None:
+        return "", head, suffix
+    cut = len(head) - match.start() - 1
+    return head[:cut], head[cut + 1 :], suffix
+
+
+def _leaf_of(path):
+    """Split `path` into (leaf key, trailing suffix), or ("", "") if unusable.
+
+    The leaf is what a deep search can look for and the suffix is what has to be
+    re-attached to make a suggestion directly usable. A wildcard or search
+    segment has no single leaf to search for, hence the reject test.
+
+    A quoted leaf may hold spaces - quoting is what makes those legal path
+    syntax (`stats."max hp"`), so its content is searched as-is, minus
+    wildcard/search punctuation that would make any suggestion misleading.
+    An unquoted leaf still has to be plain: `sheet.max hp` is ambiguous
+    spelling, not a key named "max hp".
+
+    Known limit: a quoted key containing a dot is extracted correctly here,
+    but the document-side index spells keys raw (`section.a.b`), so the two
+    never meet and such keys get no hint - silence, never a wrong one.
+    """
+    _, raw_leaf, suffix = _split_last_segment(path)
+    if _PLAIN_LEAF_RE.match(raw_leaf):
+        return raw_leaf, suffix
+    leaf = _unquote(raw_leaf)
+    if leaf == raw_leaf:  # was not quoted; non-plain unquoted stays rejected
+        return "", ""
+    if not leaf or any(ch in leaf for ch in "[]*"):
         return "", ""
     return leaf, suffix
+
+
+def parent_of(path):
+    """The path of the container `path` sits in, or "" when there is none.
+
+    `a.b[0].c` -> `a.b[0]`, `a[0]` -> `a`, `top` -> "". Used to ask whether the
+    thing a missing leaf would be added to is a container this batch just made
+    (issue #28), so a wrong answer must fail closed: callers compare the
+    resolved node by identity, never by this string.
+    """
+    head, key, suffix = _split_last_segment(path)
+    if suffix and key:
+        # A trailing index makes the keyed node itself the parent: the parent
+        # of `list[0]` is `list`, not the mapping `list[0]` lives beside.
+        return "{}{}{}".format(
+            head + "." if head else "", key, suffix[: suffix.rfind("[")]
+        )
+    return head
 
 
 def missing_write_message(processor, path):
@@ -190,11 +402,30 @@ def missing_write_message(processor, path):
     """
     hint = near_miss_hint(processor, path)
     if hint:
-        return ("{!r} does not exist.{}{} (use --create only if you intend to "
-                "add a genuinely new key)".format(
-                    path, hint, whitespace_hint(path)))
+        return (
+            "{!r} does not exist.{}{} (use --create only if you intend to "
+            "add a genuinely new key)".format(path, hint, whitespace_hint(path))
+        )
+    parent = parent_of(path)
+    if parent and _resolves_to_one(processor, parent):
+        # "use --create to add it" reads as though the parent were missing too.
+        # It is not: only the leaf is new, which is a different mistake to look
+        # for and a different thing to confirm before passing the flag.
+        return (
+            "{!r} does not exist, but {!r} does - this would add a new key "
+            "to it (use --create){}".format(path, parent, whitespace_hint(path))
+        )
     return "{!r} does not exist (use --create to add it){}".format(
-        path, whitespace_hint(path))
+        path, whitespace_hint(path)
+    )
+
+
+def _resolves_to_one(processor, path):
+    """True when `path` matches exactly one node. Never raises."""
+    try:
+        return len(resolve(processor, path, mustexist=True)) == 1
+    except Exception:  # noqa: BLE001 - a message detail must not become the error
+        return False
 
 
 def resolve_for_write(processor, path, allow_multi=False):
@@ -220,7 +451,9 @@ def resolve_for_write(processor, path, allow_multi=False):
         raise PathError(
             "{!r} matches {} nodes; pass --all to edit them all, or narrow the "
             "path (refusing to change several nodes by accident)".format(
-                path, len(matches)))
+                path, len(matches)
+            )
+        )
     return matches
 
 
@@ -283,8 +516,8 @@ def _invalid_path_hint(detail):
     if "missing search operand" in detail.lower():
         return (
             "; to match a scalar list item by its own value use '.' as the "
-            "attribute: list[.%\"mid\"], list[.=\"exact\"], list[.^\"prefix\"], "
-            "list[.$\"suffix\"], list[.=~\"re\"]; for a list of maps use "
+            'attribute: list[.%"mid"], list[.="exact"], list[.^"prefix"], '
+            'list[.$"suffix"], list[.=~"re"]; for a list of maps use '
             "[key=value]"
         )
 

@@ -16,6 +16,7 @@ Deliberate constraints, each earning its place:
 * A recursion guard, because a hook that calls yamledit would otherwise
   re-trigger itself forever.
 """
+
 import json
 import os
 import shlex
@@ -90,19 +91,26 @@ def run(config, file_path, payload):
     environment = dict(os.environ)
     environment[ENV_HOOK] = "1"
     environment[ENV_FILE] = str(os.path.abspath(file_path))
-    # Reads are excluded: this variable names what changed, and a hook that
-    # rebuilds a rendered view would otherwise refresh on paths nothing touched.
+    # Reads and `??` listings are excluded: this variable names what changed,
+    # and a hook that rebuilds a rendered view would otherwise refresh on
+    # paths nothing touched.
     environment[ENV_PATHS] = "\n".join(
-        record["path"] for record in payload.get("records", [])
-        if record["op"] != "read")
+        record["path"]
+        for record in payload.get("records", [])
+        if record["op"] not in ("read", "paths")
+    )
     environment[ENV_VERSION] = __version__
 
-    result = {"command": command, "returncode": None, "timed_out": False,
-              "stderr": ""}
+    result = {"command": command, "returncode": None, "timed_out": False, "stderr": ""}
     try:
         completed = subprocess.run(
-            command, input=json.dumps(payload, default=str), text=True,
-            capture_output=True, timeout=timeout, env=environment)
+            command,
+            input=json.dumps(payload, default=str),
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            env=environment,
+        )
     except FileNotFoundError:
         result["error"] = "hook command not found: {}".format(command[0])
         return result
@@ -130,12 +138,17 @@ def warn(result):
         print("WARNING: {}".format(result["error"]), file=sys.stderr)
         return
     if result.get("timed_out"):
-        print("WARNING: hook timed out and was killed: {}".format(
-            " ".join(result["command"])), file=sys.stderr)
+        print(
+            "WARNING: hook timed out and was killed: {}".format(
+                " ".join(result["command"])
+            ),
+            file=sys.stderr,
+        )
         return
     if result.get("returncode"):
         message = "WARNING: hook exited {}: {}".format(
-            result["returncode"], " ".join(result["command"]))
+            result["returncode"], " ".join(result["command"])
+        )
         if result.get("stderr"):
             message += "\n  {}".format(result["stderr"].strip())
         print(message, file=sys.stderr)

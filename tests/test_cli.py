@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import sys
 
-from conftest import REPO_ROOT, TEMPLATES
+import pytest
+
+from conftest import EXAMPLE_SCHEMAS, REPO_ROOT, TEMPLATES
 from yamledit import cli, yamlio
 
 
@@ -434,8 +436,419 @@ def test_appending_a_yaml_file_that_is_a_list_is_refused(character, run, tmp_pat
     assert "=@@<FILE" in err
 
 
+def test_malformed_inline_item_blames_the_value_not_the_schema(
+        character, run, capsys):
+    """Issue #20: the stray ')' is the fault; the schema is not."""
+    before = character.read_bytes()
+    assert run(character, script='gear -> +{name: rope, feet: 50})\n') == 1
+    err = capsys.readouterr().err
+    assert "does not parse" in err
+    assert "schema validation failed" not in err
+    assert "line 1:" in err
+    assert character.read_bytes() == before
+
+
+def test_the_value_error_fires_before_schema_validation(character, run, capsys):
+    """With --schema loaded, the caller must still be pointed at the value."""
+    schema = str(EXAMPLE_SCHEMAS / "character.schema.yaml")
+    assert run(character, "--schema", schema,
+               script='gear -> +{name: rope})\n') == 1
+    err = capsys.readouterr().err
+    assert "does not parse" in err
+    assert "schema" not in err.replace(schema, "")
+
+
+def test_create_refuses_a_malformed_inline_value(character, run, capsys):
+    assert run(character, "--create", script="newthing -> ={a: 1\n") == 1
+    assert "does not parse" in capsys.readouterr().err
+
+
+def test_a_literal_block_still_stores_brace_leading_text(character, run):
+    """The escape hatch the refusal names has to actually work."""
+    assert run(character, script="notes -> @END\n{not: yaml: at all})\nEND\n") == 0
+    assert load(character)["notes"] == "{not: yaml: at all})"
+
+
 def test_a_block_may_not_overwrite_a_mapping_without_clobber(character, run):
     assert run(character, script="hp -> @END\ntext\nEND\n") == 1
+
+
+# --- path discovery (issue #27) ------------------------------------------
+
+def test_paths_listing_prints_paths_without_values(character, run, capsys):
+    assert run(character, script="stats.* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "stats.str" in out
+    assert ":" not in out  # no values, so no `path: value` separator
+
+
+def test_wildcards_explore_an_unknown_shape(character, run, capsys):
+    """The point of the form: point a wildcard at what you do not know."""
+    assert run(character, script="* -> ??\n") == 0
+    top = capsys.readouterr().out.split()
+    assert "hp" in top and "gear" in top
+    # Empty containers are listed too - they are what a session-end write
+    # is looking for, and `** -> ?` cannot see them.
+    assert "debilities" in top
+
+
+def test_a_deep_search_lists_the_one_real_path(character, run, capsys):
+    assert run(character, script="**.score -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "stats.str.score" in out
+
+
+def test_listing_costs_less_than_the_values(tmp_path, run, capsys):
+    """`** -> ??` against `** -> ?`: the whole reason the form exists.
+
+    Measured on a populated document, which is the case that motivated it. On
+    a near-empty template the comparison inverts - the type column costs more
+    than the empty strings it stands in for - and that is fine: nobody is
+    trying to save context on a file with nothing in it.
+    """
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script="** -> ??\n") == 0
+    without_values = len(capsys.readouterr().out)
+    assert run(target, script="** -> ?\n") == 0
+    with_values = len(capsys.readouterr().out)
+    assert without_values * 2 < with_values
+
+
+def test_a_listing_writes_nothing(character, run):
+    before = character.read_bytes()
+    assert run(character, script="** -> ??\n") == 0
+    assert character.read_bytes() == before
+
+
+def test_a_listing_that_matches_nothing_does_not_advise_creating(
+        character, run, capsys):
+    assert run(character, script="nope.** -> ??\n") == 1
+    err = capsys.readouterr().err
+    assert "matches nothing" in err
+    assert "--create" not in err
+
+
+def test_listing_records_carry_the_op(character, run, capsys):
+    assert run(character, "--json", script="stats.str.* -> ??\n") == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    assert {r["op"] for r in records} == {"paths"}
+    assert "value" not in records[0]
+
+
+# --- listing types and schema-defined paths (issue #27) ------------------
+
+GMSECRET_SCHEMA = str(EXAMPLE_SCHEMAS / "gmsecret.schema.yaml")
+
+THIN_GMSECRET = """\
+campaign: Woundland
+session_number: 14
+fronts:
+  - name: The Hollow Reach
+    level: campaign
+pause_state:
+  location: the Sahl house
+  open_threads: []
+"""
+
+
+@pytest.fixture
+def thin(tmp_path):
+    """A gmsecret the schema describes far more of than the file holds."""
+    target = tmp_path / "thin.yaml"
+    target.write_text(THIN_GMSECRET, encoding="utf-8")
+    return target
+
+
+def test_every_listed_path_carries_its_type(thin, run, capsys):
+    assert run(thin, script="* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "campaign" in out and "string" in out
+    assert "session_number" in out and "integer" in out
+    assert "fronts" in out and "array" in out
+
+
+def test_the_schema_supplies_what_the_file_lacks(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "npcs" in out and "(schema)" in out
+    # ...and a path the file does have is never labelled as a suggestion.
+    for line in out.splitlines():
+        if line.startswith("campaign"):
+            assert "(schema)" not in line
+
+
+def test_an_empty_array_gets_its_item_shape_from_the_schema(thin, run, capsys):
+    """The session-end case: `players: []` hides what an append should look like."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="players.** -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "players[*].name" in out
+    assert "players[*].file" in out
+
+
+def test_an_enum_is_named_on_a_path_the_file_has(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="fronts[0].* -> ??\n") == 0
+    assert "[adventure|campaign]" in capsys.readouterr().out
+
+
+def test_without_a_schema_there_are_no_suggestions(thin, run, capsys):
+    assert run(thin, script="* -> ??\n") == 0
+    assert "(schema)" not in capsys.readouterr().out
+
+
+def test_an_empty_container_is_listed_not_hidden(thin, run, capsys):
+    """yamlpath cannot see `open_threads: []`; it must not vanish either way."""
+    for argv in ((), ("--schema", GMSECRET_SCHEMA)):
+        assert run(thin, *argv, script="pause_state.** -> ??\n") == 0
+        assert "pause_state.open_threads" in capsys.readouterr().out
+
+
+def test_one_level_asks_for_one_level(thin, run, capsys):
+    """`*` must not answer with the schema's entire tree (issue #29's lesson)."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "npcs" in out
+    assert "dangers[*].portents" not in out
+
+
+def test_a_sibling_record_does_not_hide_a_suggestion(tmp_path, run, capsys):
+    """One front having an impulse says nothing about whether another does.
+
+    Found by driving a campaign through several sessions rather than by a unit
+    test: shape-based de-duplication is right for a `[*]` candidate, where any
+    one real item demonstrates the shape, and wrong for a concrete one, where
+    it suppressed exactly the "what may I write here" the listing is for.
+    """
+    target = tmp_path / "two.yaml"
+    target.write_text("""\
+campaign: X
+session_number: 1
+fronts:
+  - name: Full
+    level: adventure
+    dangers: [{name: A, type: t, impulse: to spread}]
+  - name: Sparse
+    level: adventure
+    dangers: [{name: B, type: t}]
+""", encoding="utf-8")
+    assert run(target, "--schema", GMSECRET_SCHEMA,
+               script="fronts[1].dangers[0].* -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "fronts[1].dangers[0].impulse" in out
+    assert "(schema)" in out
+
+
+def test_a_present_item_does_not_get_a_star_duplicate(thin, run, capsys):
+    """The de-duplication the above must not undo."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="fronts[0].** -> ??\n") == 0
+    out = capsys.readouterr().out
+    assert "fronts[0].name" in out
+    assert "fronts[*].name" not in out
+
+
+def test_a_missing_key_falls_back_to_the_schema(thin, run, capsys):
+    """`npcs.** -> ??` has to work *before* npcs exists - that is the point."""
+    assert run(thin, "--schema", GMSECRET_SCHEMA,
+               script="players.** -> ??\n") == 0
+    assert "players[*].name" in capsys.readouterr().out
+
+
+def test_a_path_no_schema_describes_still_refuses(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="zzz.** -> ??\n") == 1
+    assert "matches nothing" in capsys.readouterr().err
+
+
+def test_a_broken_schema_is_reported_not_ignored(thin, run, tmp_path, capsys):
+    """A listing must not quietly pretend --schema was not passed.
+
+    The listing itself degrades to file-only rather than raising, and the
+    schema failure is reported alongside it, so the caller learns why they got
+    no suggestions instead of silently getting a worse answer. Reporting it at
+    all is new: the YAML branch of load_schema used to let ruamel's exception
+    escape as a traceback, where the JSON branch had always raised SchemaError.
+
+    It is a warning rather than a refusal because the script only reads: a
+    schema file that will not parse is not a reason to withhold the listing
+    (issue #42). A write still fails on it - see the test below.
+    """
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("this: [is not\n", encoding="utf-8")
+    assert run(thin, "--schema", str(broken), script="* -> ??\n") == 0
+    captured = capsys.readouterr()
+    assert "not valid YAML" in captured.err
+    assert captured.out.strip(), "the listing itself must still be printed"
+
+
+def test_a_broken_schema_still_fails_a_write(thin, run, tmp_path, capsys):
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("this: [is not\n", encoding="utf-8")
+    assert run(
+        thin, "--schema", str(broken), script="fronts[0].name -> Vex\n") == 1
+    err = capsys.readouterr().err
+    assert "not valid YAML" in err
+    assert "Traceback" not in err
+
+
+def test_listing_records_carry_type_and_source(thin, run, capsys):
+    assert run(thin, "--schema", GMSECRET_SCHEMA, "--json",
+               script="fronts[0].* -> ??\n") == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    by_path = {r["path"]: r for r in records}
+    assert by_path["fronts[0].name"]["source"] == "file"
+    assert by_path["fronts[0].name"]["type"] == "string"
+    assert by_path["fronts[0].dangers"]["source"] == "schema"
+
+
+def test_a_schema_listing_still_writes_nothing(thin, run):
+    before = thin.read_bytes()
+    assert run(thin, "--schema", GMSECRET_SCHEMA, script="** -> ??\n") == 0
+    assert thin.read_bytes() == before
+
+
+# --- output volume (issue #29) -------------------------------------------
+
+LONG_ITEM = ("The party descended into the hollow reach and found the wound "
+             "still bleeding, session {}")
+
+
+def _long_list(target, run, count=16):
+    """A list whose verbatim echo is thousands of characters."""
+    script = "".join(
+        'deeds -> +{{session: {}, deed: "{}"}}\n'.format(n, LONG_ITEM.format(n))
+        for n in range(1, count + 1))
+    target.write_text("deeds: []\n", encoding="utf-8")
+    assert run(target, script=script) == 0
+
+
+def test_appending_to_a_long_list_reports_counts_and_the_new_item(
+        tmp_path, run, capsys):
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script='deeds -> +{session: 17, deed: "done"}\n') == 0
+    out = capsys.readouterr().out
+    assert "[16 items] -> [17 items]" in out
+    assert "(appended" in out
+    assert "session 1," not in out  # no prior item echoed
+    assert len(out) < 300
+
+
+def test_removing_from_a_long_list_names_the_removed_item(
+        tmp_path, run, capsys):
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script='deeds -> -{{session: 1, deed: "{}"}}\n'.format(
+        LONG_ITEM.format(1))) == 0
+    out = capsys.readouterr().out
+    assert "[16 items] -> [15 items]" in out
+    assert "(removed" in out
+
+
+def test_clobbering_a_long_list_reports_both_counts(tmp_path, run, capsys):
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script="deeds -> =[a, b, c]\n") == 0
+    out = capsys.readouterr().out
+    assert "[16 items] -> ['a', 'b', 'c']" in out
+    assert "appended" not in out
+
+
+def test_a_small_list_is_still_echoed_verbatim(character, run, capsys):
+    """The threshold is the whole point: short output was never the problem."""
+    assert run(character, script="gear -> +torch\n") == 0
+    assert "[] -> ['torch']" in capsys.readouterr().out
+
+
+def test_a_long_scalar_is_truncated_with_its_length(character, run, capsys):
+    text = "word " * 60
+    assert run(character, script="notes -> {}\n".format(text.strip())) == 0
+    out = capsys.readouterr().out
+    assert "chars)" in out
+    assert len(out) < 200
+
+
+def test_json_still_carries_every_item(tmp_path, run, capsys):
+    """--json is the full-fidelity escape hatch, which is why there is no flag."""
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, "--json",
+               script='deeds -> +{session: 17, deed: "done"}\n') == 0
+    record = json.loads(capsys.readouterr().out)["records"][0]
+    assert len(record["old"]) == 16
+    assert len(record["new"]) == 17
+    assert record["new"][0]["deed"] == LONG_ITEM.format(1)
+
+
+def test_a_read_is_never_summarised(tmp_path, run, capsys):
+    """Asking for a value is asking for all of it."""
+    target = tmp_path / "d.yaml"
+    _long_list(target, run)
+    capsys.readouterr()
+    assert run(target, script="deeds -> ?\n") == 0
+    out = capsys.readouterr().out
+    assert LONG_ITEM.format(1) in out
+    assert "items]" not in out
+
+
+# --- fresh containers (issue #28) ----------------------------------------
+
+def test_subkey_of_an_item_appended_in_the_same_batch_needs_no_create(
+        character, run):
+    """The typo guard cannot catch anything on a mapping the script just made."""
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].qty -> 2\n")) == 0
+    assert load(character)["gear"][-1] == {"name": "torch", "qty": 2}
+
+
+def test_freshness_nests(character, run):
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].detail -> ={sturdy: true}\n"
+        "gear[-1].detail.weight -> 1\n")) == 0
+    assert load(character)["gear"][-1]["detail"] == {"sturdy": True, "weight": 1}
+
+
+def test_a_clobbered_container_is_fresh_too(character, run):
+    assert run(character, script="hp -> ={current: 5}\nhp.max -> 10\n") == 0
+    assert load(character)["hp"] == {"current": 5, "max": 10}
+
+
+def test_freshness_does_not_leak_to_other_containers(character, run, capsys):
+    """An append elsewhere must not license a typo on a pre-existing mapping."""
+    before = character.read_bytes()
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "load.currnet -> 3\n")) == 1
+    assert "--create" in capsys.readouterr().err
+    assert character.read_bytes() == before
+
+
+def test_a_missing_top_level_key_is_still_refused(character, run):
+    assert run(character, script="gear -> +{name: torch}\nnewthing -> 3\n") == 1
+
+
+def test_a_fresh_parent_does_not_license_a_delta(character, run, capsys):
+    """create()'s own refusals still apply; only the flag requirement lifts."""
+    assert run(character, script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].qty -> +1\n")) == 1
+    assert "absolute value" in capsys.readouterr().err
+
+
+def test_an_auto_create_still_reports_op_create(character, run, capsys):
+    assert run(character, "--json", script=(
+        "gear -> +{name: torch}\n"
+        "gear[-1].qty -> 2\n")) == 0
+    records = json.loads(capsys.readouterr().out)["records"]
+    assert [r["op"] for r in records] == ["append", "create"]
 
 
 # --- create --------------------------------------------------------------
@@ -624,3 +1037,270 @@ def test_an_empty_exception_message_never_reaches_the_caller(
     err = capsys.readouterr().err
     assert "NotImplementedError" in err
     assert "ERROR:  " not in err
+
+
+# --- dates and timestamps (issues #40, #41) ------------------------------
+
+#: Every temporal spelling YAML distinguishes, plus a lookalike string. `zoned`
+#: is deliberately `Z` rather than an offset: ruamel shifts an offset-zoned
+#: stamp by its own offset on every save, untouched keys included, so a fixture
+#: using one would be testing that upstream bug rather than these.
+DATES = (
+    "d_date: 2026-08-22\n"
+    "d_stamp: 2026-08-22T04:00:00\n"
+    "d_zoned: 2026-08-22T04:00:00Z\n"
+    "d_text: not-a-date\n"
+)
+
+
+@pytest.fixture
+def dated(tmp_path):
+    target = tmp_path / "dated.yaml"
+    target.write_text(DATES, encoding="utf-8")
+    return target
+
+
+def test_read_gives_a_date_the_documents_spelling(dated, run, capsys):
+    """`.isoformat()` invented a midnight a date-only scalar never had."""
+    assert run(dated, script="d_date -> ?\n") == 0
+    assert capsys.readouterr().out.strip() == "2026-08-22"
+
+
+def test_read_keeps_the_zone(dated, run, capsys):
+    """ruamel parks the zone off tzinfo, where isoformat() cannot see it."""
+    assert run(dated, script="d_zoned -> ?\n") == 0
+    assert capsys.readouterr().out.strip() == "2026-08-22T04:00:00Z"
+
+
+def test_writing_a_read_value_back_changes_nothing(dated, run):
+    """The whole of issue #40: read, write back, file is byte-identical."""
+    before = dated.read_text(encoding="utf-8")
+    assert run(dated, script=(
+        "d_date -> 2026-08-22\n"
+        "d_stamp -> 2026-08-22T04:00:00\n"
+        "d_zoned -> 2026-08-22T04:00:00Z\n")) == 0
+    assert dated.read_text(encoding="utf-8") == before
+
+
+def test_write_back_keeps_the_date_type(dated, run):
+    assert run(dated, script="d_date -> 2027-01-31\n") == 0
+    assert yamlio.is_date_only(load(dated)["d_date"])
+
+
+def test_a_date_field_still_takes_a_non_date(dated, run):
+    """Type preservation only fires where the text parses as the same type."""
+    assert run(dated, script="d_date -> tomorrow\n") == 0
+    assert load(dated)["d_date"] == "tomorrow"
+
+
+def test_a_string_field_is_not_turned_into_a_date(dated, run):
+    """The value grammar gained no date literal; only the target's type counts."""
+    assert run(dated, script="d_text -> 2026-08-22\n") == 0
+    assert load(dated)["d_text"] == "2026-08-22"
+    assert not yamlio.is_temporal(load(dated)["d_text"])
+
+
+def test_literal_payload_still_forces_a_string(dated, run):
+    """The documented escape hatch for genuinely wanting a string."""
+    assert run(dated, script="d_date -> @END\n2026-08-22\nEND\n") == 0
+    assert not yamlio.is_temporal(load(dated)["d_date"])
+
+
+def test_a_type_change_is_never_reported_as_a_no_op(dated, run, capsys):
+    """`2026-08-22 -> 2026-08-22` while the document changed (issue #40)."""
+    assert run(dated, script="d_date -> @END\n2026-08-22\nEND\n") == 0
+    out = capsys.readouterr().out
+    assert "d_date  2026-08-22 -> 2026-08-22" in out
+    assert "WARNING: d_date changed type (date -> string)" in out
+
+
+def test_a_true_no_op_stays_quiet(dated, run, capsys):
+    assert run(dated, script="d_date -> 2026-08-22\n") == 0
+    assert "changed type" not in capsys.readouterr().out
+
+
+def test_listing_types_dates_and_timestamps(dated, run, capsys):
+    """`??` called every one of these `string` (issue #41)."""
+    assert run(dated, script="* -> ??\n") == 0
+    lines = dict(
+        line.split(None, 1) for line in capsys.readouterr().out.splitlines())
+    assert lines["d_date"].strip() == "date"
+    assert lines["d_stamp"].strip() == "timestamp"
+    assert lines["d_zoned"].strip() == "timestamp"
+    assert lines["d_text"].strip() == "string"
+
+
+# --- reads are never blocked by the document's own violations (issue #42) ---
+
+#: A schema the fixture cannot satisfy, so every run below starts from a
+#: document that is already invalid before yamledit touches it.
+UNSATISFIABLE = '{"type": "object", "required": ["a_key_no_document_has"]}'
+
+
+@pytest.fixture
+def failing_schema(tmp_path):
+    target = tmp_path / "strict.json"
+    target.write_text(UNSATISFIABLE, encoding="utf-8")
+    return str(target)
+
+
+def test_a_read_works_on_a_document_that_fails_its_schema(
+        thin, failing_schema, run, capsys):
+    """The read is the answer; a pre-existing violation is not a refusal."""
+    assert run(thin, "--schema", failing_schema, script="campaign -> ?\n") == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == str(load(thin)["campaign"])
+    assert "WARNING: schema:" in captured.err
+
+
+def test_a_listing_works_on_a_document_that_fails_its_schema(
+        thin, failing_schema, run, capsys):
+    """`??` is the tool for exploring a broken file - the case that bit hardest."""
+    assert run(thin, "--schema", failing_schema, script="* -> ??\n") == 0
+    captured = capsys.readouterr()
+    assert "campaign" in captured.out
+    assert "WARNING: schema:" in captured.err
+
+
+def test_a_write_is_still_refused(thin, failing_schema, run, capsys):
+    before = thin.read_text(encoding="utf-8")
+    assert run(thin, "--schema", failing_schema, script="session_number -> +1\n") == 1
+    assert "schema validation failed" in capsys.readouterr().err
+    assert thin.read_text(encoding="utf-8") == before
+
+
+def test_a_mixed_script_is_still_refused(thin, failing_schema, run):
+    """One write makes the whole script a write; reads do not launder it."""
+    assert run(thin, "--schema", failing_schema,
+               script="campaign -> ?\nsession_number -> +1\n") == 1
+
+
+def test_the_refusal_advice_only_reaches_writes(thin, failing_schema, run, capsys):
+    """'--schema-mode warn to write anyway' misdescribed a read-only script."""
+    assert run(thin, "--schema", failing_schema, script="campaign -> ?\n") == 0
+    assert "write anyway" not in capsys.readouterr().err
+
+
+def test_violations_reach_json_on_a_read(thin, failing_schema, run, capsys):
+    assert run(thin, "--schema", failing_schema, "--json",
+               script="campaign -> ?\n") == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["ok"] is True
+    assert body["schema_violations"]
+
+
+def test_a_read_only_script_writes_nothing_even_while_warning(
+        thin, failing_schema, run):
+    before = thin.read_text(encoding="utf-8")
+    assert run(thin, "--schema", failing_schema, script="* -> ??\n") == 0
+    assert thin.read_text(encoding="utf-8") == before
+
+
+# --- one line per change, whatever the value holds (issue #39) -----------
+
+def _lines(capsys):
+    return [ln for ln in capsys.readouterr().out.splitlines() if ln]
+
+
+def test_a_multiline_value_is_summarised(tmp_path, run, capsys):
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: x\nother: 1\n", encoding="utf-8")
+    assert run(target, script="notes -> @N\nfirst line\nsecond line\nN\nother -> 2\n") == 0
+    lines = _lines(capsys)
+    assert len(lines) == 2, lines
+    assert "first line... (2 lines, 22 chars)" in lines[0]
+    assert all(str(target) in line for line in lines), "every line keeps its prefix"
+
+
+def test_a_single_line_block_payload_is_not_summarised(tmp_path, run, capsys):
+    """A trailing newline is not a second line - block payloads all carry one."""
+    target = tmp_path / "nl.yaml"
+    target.write_text("other: 1\n", encoding="utf-8")
+    assert run(target, script="other -> @N\njust one line\nN\n") == 0
+    assert "-> just one line" in _lines(capsys)[0]
+
+
+def test_a_multiline_read_in_a_script_is_summarised(tmp_path, run, capsys):
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: |\n  first line\n  second line\nother: 1\n",
+                      encoding="utf-8")
+    assert run(target, script="notes -> ?\nother -> ?\n") == 0
+    lines = _lines(capsys)
+    assert len(lines) == 2, lines
+    # 23, not 22: a `|` block scalar keeps the trailing newline a payload lacks.
+    assert lines[0] == "notes: first line... (2 lines, 23 chars)"
+
+
+def test_a_bare_single_read_stays_verbatim(tmp_path, run, capsys):
+    """Documented as capturable from a shell, so it is never abbreviated."""
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: |\n  first line\n  second line\n", encoding="utf-8")
+    assert run(target, script="notes -> ?\n") == 0
+    # Printed exactly as stored, block scalar's own trailing newline included.
+    assert capsys.readouterr().out == "first line\nsecond line\n\n"
+
+
+def test_a_long_single_line_read_is_still_verbatim(tmp_path, run, capsys):
+    """Length never abbreviates a read; only newlines do."""
+    target = tmp_path / "long.yaml"
+    long_value = "w" * (cli.MAX_SHOWN * 2)
+    target.write_text("a: {}\nb: 1\n".format(long_value), encoding="utf-8")
+    assert run(target, script="a -> ?\nb -> ?\n") == 0
+    assert _lines(capsys)[0] == "a: {}".format(long_value)
+
+
+def test_json_keeps_the_whole_multiline_value(tmp_path, run, capsys):
+    target = tmp_path / "nl.yaml"
+    target.write_text("notes: x\n", encoding="utf-8")
+    assert run(target, "--json",
+               script="notes -> @N\nfirst line\nsecond line\nN\n") == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["records"][0]["new"] == "first line\nsecond line"
+
+
+def test_the_value_budget_bounds_each_rendering(tmp_path, run, capsys):
+    """MAX_SHOWN is per value and a line carries two of them, so the bound is
+    on the rendering rather than on the line, which also carries the path."""
+    assert len(cli._render_value("z" * 10_000)) <= cli.MAX_SHOWN
+    assert len(cli._render_value("z\n" * 10_000)) <= cli.MAX_SHOWN
+
+    target = tmp_path / "long.yaml"
+    target.write_text("a: {}\n".format("w" * (cli.MAX_SHOWN + 1)), encoding="utf-8")
+    assert run(target, script="a -> {}\n".format("z" * (cli.MAX_SHOWN + 1))) == 0
+    line = _lines(capsys)[0]
+    assert line.count("chars)") == 2, "both sides summarised"
+
+
+# --- an empty OLD must be visible (issue #37) ----------------------------
+
+def test_an_empty_old_value_is_spelled(tmp_path, run, capsys):
+    """`campaign   -> X` had a hole where OLD belongs."""
+    target = tmp_path / "e.yaml"
+    target.write_text('campaign: ""\n', encoding="utf-8")
+    assert run(target, script="campaign -> Woundland\n") == 0
+    assert "campaign  '' -> Woundland" in capsys.readouterr().out
+
+
+def test_an_empty_new_value_is_spelled(tmp_path, run, capsys):
+    """Both halves of the line go through the same rendering."""
+    target = tmp_path / "e.yaml"
+    target.write_text("campaign: Woundland\n", encoding="utf-8")
+    assert run(target, script="campaign -> @E\n\nE\n") == 0
+    assert "Woundland -> ''" in capsys.readouterr().out
+    assert load(target)["campaign"] == ""
+
+
+def test_an_empty_string_is_distinguishable_from_null(tmp_path, run, capsys):
+    target = tmp_path / "e.yaml"
+    target.write_text('a: ""\nb:\n', encoding="utf-8")
+    assert run(target, script="a -> x\nb -> y\n") == 0
+    out = capsys.readouterr().out
+    assert "a  '' -> x" in out
+    assert "b  None -> y" in out
+
+
+def test_json_still_carries_a_bare_empty_string(tmp_path, run, capsys):
+    target = tmp_path / "e.yaml"
+    target.write_text('campaign: ""\n', encoding="utf-8")
+    assert run(target, "--json", script="campaign -> Woundland\n") == 0
+    assert json.loads(capsys.readouterr().out)["records"][0]["old"] == ""

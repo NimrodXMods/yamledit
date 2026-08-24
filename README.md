@@ -150,7 +150,7 @@ yamledit sheet.yaml <<'EOF'
 xp -> +100
 hp.currnet -> 5
 EOF
-# ERROR: 'hp.currnet' does not exist (use --create to add it)
+# ERROR: 'hp.currnet' does not exist, but 'hp' does - this would add a new key to it (use --create)
 # ...and xp was NOT incremented.
 ```
 
@@ -175,7 +175,59 @@ python yamledit.pyz --help-llm
 It needs no other arguments. A `SKILL.md` or system prompt should just tell the model to run
 that once, rather than embedding a copy of the docs that will drift.
 
-`--help` remains the normal, shorter human help.
+`--help` is the short human orientation: where operations come from, one example, a map of the
+value forms, and a pointer here. It deliberately does *not* restate the reference — one copy,
+in `--help-llm`, is the copy that gets kept true.
+
+### Finding a path you don't know
+
+`PATH -> ??` lists the paths an expression matches, without their values. Point a wildcard at
+the part of the shape you're unsure of, instead of reading the file — which is the cost this
+tool exists to avoid:
+
+```bash
+yamledit sheet.yaml <<'EOF'
+* -> ??
+current_location.** -> ??
+**.prepared_spells -> ??
+EOF
+# current_location.party.region
+# current_location.party.area
+```
+
+`*` lists the top level, `key.**` everything under one key, and `**.name` finds a key at any
+depth.
+
+`** -> ??` lists the whole document's shape. `** -> ?` prints every *value* too, so its size
+follows what the file holds rather than how many paths it has: against long prose values a full
+read can cost more than reading the file outright, while the listing stays proportional to the
+number of paths. Where values are short and paths are deep the ordering reverses. Reach for `??`
+when you want the shape and `?` when you want the data — which of the two is smaller depends on
+the file.
+
+Each path carries its type. With `--schema`, the listing also covers what the file *may* hold
+but doesn't yet — which is the other half of "I don't know the path", since an empty `npcs: []`
+otherwise hides the item shape an append needs:
+
+```bash
+yamledit gmsecret.yaml --schema gmsecret.schema.yaml <<'EOF'
+fronts[0].* -> ??
+EOF
+# fronts[0].name     string
+# fronts[0].level    string [adventure|campaign]
+# fronts[0].stakes   array  (schema)
+# fronts[0].dangers  array  (schema)
+```
+
+`(schema)` marks a path the schema defines and the file lacks; array items are spelled `[*]`,
+which is a usable path once an item exists. A key no schema defines is visibly not part of this
+document type — the cheapest way to notice you're editing the wrong file. If the path resolves
+to nothing at all, the schema's answer is given instead of an error, so `npcs.** -> ??` works
+before `npcs` exists.
+
+When a path does miss, the error names the closest real paths: an exact match on the leaf key
+first (`cleric_spellcasting.prepared_spells` → `class_specifics.cleric_spellcasting.prepared_spells`),
+and failing that the nearest spelling (`campaign_name` → `campaign`).
 
 ## Path syntax
 
@@ -201,12 +253,15 @@ notation are equivalent.
 ## Value syntax
 
 Every line is `PATH -> VALUE`. The **first** ` -> ` splits the line, so later ones simply
-belong to the value: `note -> a -> b` sets the string `a -> b`. Blank lines and lines
-starting with `#` are ignored.
+belong to the value: `note -> a -> b` sets the string `a -> b`. Blank lines and lines whose
+**first** character is `#` are ignored — but there are no *trailing* comments, so
+`hp.current -> 5  # heal` sets the string `5  # heal`. Annotate around a script, never inside
+one.
 
 | Form | Effect |
 |---|---|
 | `?` | **read** this path instead of writing it |
+| `??` | **list** the paths this expression matches, with their types |
 | `+N` / `-N` | numeric delta against the current value — `hp.current -> -4` |
 | `+ITEM` | append to a list |
 | `-ITEM` | remove the first matching element from a list |
@@ -250,12 +305,14 @@ each has explicit syntax. Nothing else can overwrite a list or a mapping.
 
 ```bash
 yamledit sheet.yaml <<'EOF'
-gear -> =[]                        # empty the list
-gear -> =[sword, shield]           # replace it outright
-gear -> =@@<loadout.yaml           # replace it from a file
-hp -> ={current: 3, max: 9}        # replace a mapping
+gear -> =[]
+gear -> =[sword, shield]
+gear -> =@@<loadout.yaml
+hp -> ={current: 3, max: 9}
 EOF
 ```
+
+In order: empty the list, replace it outright, replace it from a file, replace a mapping.
 
 Without the `=`, a structured value is refused rather than stored as a string that merely
 looks like a mapping:
@@ -302,7 +359,9 @@ Deleting through a multi-match path still needs `--all`, and deletes are atomic 
 ### Why `--create` and `--all` are opt-in
 
 Both defaults exist to catch typos. Without `--create`, `hp.currnet -> 5` is an error instead
-of a brand-new field nobody notices. Without `--all`, `stats.*.score -> 12` is refused rather
+of a brand-new field nobody notices. The one exception is a container the same script created:
+after `gear -> +{name: torch}`, the line `gear[-1].qty -> 2` needs no flag, because a mapping
+authored two lines ago has no prior shape for a key to be a typo of. Without `--all`, `stats.*.score -> 12` is refused rather
 than quietly rewriting six values at once:
 
 ```bash
@@ -313,14 +372,18 @@ EOF
 ```
 
 Any numeric result at or below zero prints a `WARNING` line, so a character hitting 0 HP can't
-pass unnoticed.
+pass unnoticed. A second `WARNING` covers the opposite problem: when an edit changes a value's
+*type* but both spellings render identically — a date replaced by the string of that same date —
+the line above it would read `2026-08-22 -> 2026-08-22` and look like nothing happened, so the
+type change is named explicitly.
 
 ---
 
 ## Output and exit codes
 
 **Exit `0` on success, `1` on any failure** — and a failure always means nothing was written.
-Callers can branch on the exit code alone and never need to parse anything.
+A malformed *command line* (an unknown flag, no `FILE`) exits `2`, from argparse, before any
+script is read. Callers can branch on the exit code alone and never need to parse anything.
 
 Human output is one line per operation:
 
@@ -330,6 +393,21 @@ sheet.yaml: hp.current  20 -> 16
 WARNING: hp.current is at or below 0
 sheet.yaml: notes  hi -> (deleted)
 ```
+
+A value too large to be worth echoing is summarised rather than printed in full — appending
+one item to a list of sixteen prose paragraphs should not cost sixteen paragraphs of output.
+A value containing newlines is summarised however short it is, because "one line per
+operation" is what makes the output safe to split on newlines, and a raw multi-line value
+would emit continuation lines carrying no `FILE: PATH` prefix:
+
+```
+sheet.yaml: deeds  [16 items] -> [17 items] (appended {'session': 17, 'deed': 'They sealed the ...)
+```
+
+Small values are untouched, and length never summarises a read (`path -> ?`) — asking for a
+value is asking for all of it. Only newlines do, and only for a read sitting among other
+operations; a script whose sole operation is one read prints the value bare and verbatim, so
+it stays capturable straight from a shell. `--json` always carries the full `old` and `new`.
 
 `--json` gives the same information structured, as a single `records` array in script order
 carrying reads and writes together:
@@ -382,6 +460,12 @@ EOF
 # ERROR: schema validation failed: data.hp must not contain {'currnet'} properties
 #        (nothing was written)
 ```
+
+A script of only reads and `??` listings writes nothing, so there is no write for a schema to
+guard: a violation the document already had is reported as a warning *beside* the answer rather
+than as a refusal that suppresses it. That matters most for `??`, since a file that fails
+validation is exactly when you need to look inside it. A schema that won't compile is treated
+the same way on a read.
 
 JSON and YAML schema files are both accepted.
 

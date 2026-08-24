@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 
 from yamledit import (
@@ -22,70 +23,33 @@ operations are read from stdin, not from the command line. Use:
 or --script FILE. Every line is `PATH -> VALUE`; `PATH -> ?` reads."""
 
 USAGE_EPILOG = """\
-Operations come from stdin, one per line, as `PATH -> VALUE`:
+Operations are read from stdin, one per line, as `PATH -> VALUE`. The quoted
+heredoc is what removes shell quoting from the problem: nothing inside one is
+expanded, so no value ever needs escaping. --script FILE reads the same text,
+for callers without a POSIX shell.
 
     yamledit sheet.yaml <<'EOF'
     hp.current -> -4
-    xp -> +1
-    EOF
-
-The quoted heredoc is what removes shell quoting from the problem: inside it
-nothing is expanded, so no value ever needs escaping. --script FILE reads the
-same text from a file, for callers without a POSIX shell.
-
-PATH accepts the full YAML Path grammar (dot or /slash notation):
-
-    hp.current                     a key
-    fronts[0].dangers[1].checked   list indices, negative indices too
-    stats.*.score                  every immediate child
-    **.name                        deep traversal
-    fronts[name=Ragnar]            search: = ^ $ % < > <= >= =~ , negate with !
-    npcs[has_child(portents)]      search keywords: has_child max min
-                                   distinct unique parent name
-    session_log[0:3]               slices
-    (gear)+(inventory)             collectors: + - &
-    stats."max hp"                 quoted keys; escape with \\.
-
-VALUE rules:
-
-    ?              read the value instead of writing it
-    +N / -N        against a number, adds or subtracts it (hp.current -> -4)
-    +ITEM          against a list, appends
-    -ITEM          against a list, removes the first equal element
-    +{k: v}        inline flow YAML, for appending a short mapping
-    =VALUE         clobber: replace the node outright, including a whole list
-                   or mapping. =[] , ={a: 1} all work. This is the only form
-                   allowed to overwrite a collection.
-    !delete        remove the node entirely (to write the literal string,
-                   clobber it: =!delete)
-    anything else  absolute set, parsed as int/float/bool/null if it looks like
-                   one, otherwise a plain string. Spaces need no quoting.
-
-Blocks and files - the sigil picks the flavour, '<' picks the source:
-
-    @NAME  ... NAME    literal text, verbatim, until a line reading NAME
-    @@NAME ... NAME    the same, but parsed as a YAML document
-    @<FILE             literal text from a file
-    @@<FILE            a YAML document from a file
-
-All four combine with + - and = (gear -> +@@<item.yaml). '<' is the only thing
-that ever means "read a file".
-
-The batch is atomic: if any operation fails, nothing is written.
-
-Examples:
-
-    yamledit sheet.yaml <<'EOF'
-    hp.current -> -4
-    xp -> +1
     gear -> +torch
-    gear -> -rations
-    hp.current -> ?
+    stats."max hp" -> =12
     notes -> @END
     Anything at all: quotes, apostrophes, "colons", # hashes.
     END
+    hp.current -> ?
     EOF
-"""
+
+VALUE is an absolute set unless it is one of: ? (read), ?? (list matching
+paths), +N / -N (numeric delta), +ITEM / -ITEM (list append/remove), =VALUE
+(clobber a whole node), !delete, or @NAME / @@NAME / @<FILE / @@<FILE (a
+literal or parsed block, or a file). A line has no trailing comment.
+PATH is the full YAML Path grammar: {spec_url}
+
+The batch is atomic: if any operation fails, nothing is written.
+
+Full reference - every refusal rule, the output contract, the JSON shape:
+
+    yamledit --help-llm
+""".format(spec_url=help_llm.YAMLPATH_SPEC_URL)
 
 
 def build_parser():
@@ -128,6 +92,9 @@ def build_parser():
 #: single stream can carry reads, writes and deletions in script order.
 OP_READ = "read"
 
+#: `PATH -> ??` - the matching paths, without their values.
+OP_PATHS = "paths"
+
 
 def _describe(exc):
     """Text for an exception, never empty.
@@ -149,8 +116,13 @@ def fail(message, use_json):
     return 1
 
 
-def read_op(processor, op, file):
-    """Resolve one `PATH -> ?` into read records."""
+def _resolve_read(processor, op, file, missing):
+    """Resolve a non-writing operation, or raise with `missing`'s text.
+
+    Reads and path listings fail identically but need different advice: a
+    listing is already the thing you reach for when you do not know the path,
+    so telling it to "write first with --create" is nonsense.
+    """
     try:
         matches = paths.resolve(processor, op.path, mustexist=True)
     except paths.PathError as exc:
@@ -158,16 +130,259 @@ def read_op(processor, op, file):
             # Non-missing yamlpath failures keep their detail (issue #14).
             raise paths.PathError(
                 "{}{}".format(exc, paths.whitespace_hint(op.path))) from exc
-        raise paths.PathError(_missing_read_message(
-            processor, op.path, file)) from exc
+        raise paths.PathError(missing(processor, op.path, file)) from exc
     if not matches:
-        raise paths.PathError(
-            _missing_read_message(processor, op.path, file))
+        raise paths.PathError(missing(processor, op.path, file))
+    return matches
+
+
+def read_op(processor, op, file):
+    """Resolve one `PATH -> ?` into read records."""
+    matches = _resolve_read(processor, op, file, _missing_read_message)
     return [{
         "op": OP_READ,
         "path": paths.describe(node, op.path),
         "value": schema_mod.to_plain(paths.value_of(node)),
     } for node in matches]
+
+
+def paths_op(args, processor, op):
+    """Resolve one `PATH -> ??` into path records, with types.
+
+    Same resolution as a read, minus the values. That is the whole point: a
+    caller who does not know the shape can point a wildcard at it and get back
+    the addresses alone, instead of the document.
+
+    With --schema, the answer also covers what the file does not have yet. Two
+    of the reported path failures were not "where is this key" but "what may I
+    write here": an empty `npcs: []` shows one line and hides the item shape an
+    append needs, and a key no schema defines is visibly not part of this
+    document type at all (issue #27).
+    """
+    schema_doc = _schema_document(args)
+    try:
+        matches = _resolve_read(processor, op, args.file, _no_paths_message)
+    except paths.PathError:
+        # Nothing resolved - but the reason may be that the key does not exist
+        # *yet*, which is exactly when a caller needs the schema's answer.
+        records = _schema_records(
+            schema_doc, _literal_prefix(op.path), set(),
+            depth=6 if "**" in op.path else 1)
+        if not records:
+            raise
+        return records
+
+    records = []
+    present = set()
+    for node in matches:
+        path = paths.describe(node, op.path)
+        present.add(path)
+        records.append({
+            "op": OP_PATHS,
+            "path": path,
+            "type": _typed(schema_doc, path, paths.value_of(node)),
+            "source": "file",
+        })
+    records.extend(_empty_collections(processor, matches, op, present))
+    records.extend(
+        _schema_additions(schema_doc, processor, matches, op, present))
+    return records
+
+
+def _empty_collections(processor, matches, op, present):
+    """List empty containers under what matched - yamlpath cannot see them.
+
+    Deep traversal yields value-bearing leaves only, so `open_threads: []`
+    appears in neither the matches nor, being present in the document, the
+    schema additions. Without this it would vanish from a listing entirely,
+    which is worse than either: it exists, and it is where the next write is
+    going.
+    """
+    entries = paths.document_entries(processor)
+    records = []
+    for anchor in _anchors(matches, op):
+        for path, value in entries.items():
+            if path in present or not _under(path, anchor, op):
+                continue
+            if isinstance(value, (dict, list)) and not value:
+                present.add(path)
+                records.append({
+                    "op": OP_PATHS,
+                    "path": path,
+                    "type": _value_type(value),
+                    "source": "file",
+                })
+    return records
+
+
+def _under(path, anchor, op):
+    """True when `path` sits beneath `anchor`, within the expression's reach."""
+    if anchor and not path.startswith(anchor + "."):
+        return False
+    rest = path[len(anchor) + 1:] if anchor else path
+    return "**" in op.path or ("." not in rest and "[" not in rest)
+
+
+def _anchors(matches, op):
+    """The containers a listing should look inside: a matched container, or
+    the parent of a matched leaf."""
+    anchors = []
+    for node in matches:
+        path = paths.describe(node, op.path)
+        value = paths.value_of(node)
+        anchor = path if isinstance(value, (dict, list)) else paths.parent_of(path)
+        if anchor not in anchors:
+            anchors.append(anchor)
+    return anchors
+
+
+def _shape_of(path):
+    """A path with concrete indices generalised: `cast[0].name` -> `cast[*].name`.
+
+    Presence is judged by shape, not by string. Having `cast[0].name` in the
+    file already tells the caller what an item looks like, so repeating it from
+    the schema as `cast[*].name` is noise, and two anchors that differ only by
+    index would otherwise each contribute a copy of the same subtree.
+    """
+    return re.sub(r"\[\d+\]", "[*]", path)
+
+
+def _schema_additions(schema_doc, processor, matches, op, present):
+    """Schema-defined descendants of what resolved, that the file lacks.
+
+    Anchored to the document deliberately: yamlpath still resolves the
+    expression, so searches, slices and collectors keep working in a listing,
+    and the schema only ever fills in beneath what that found.
+    """
+    if schema_doc is None:
+        return []
+    anchors = _anchors(matches, op)
+    # The expression says how far to look. `* -> ??` asked for one level, so
+    # answering it with the whole schema tree would be the output flood of
+    # issue #29 arriving by way of discovery.
+    depth = 6 if "**" in op.path else 1
+    # Seeded from the whole document, not just what this expression matched:
+    # a key the file has is never a schema suggestion, even when the listing
+    # did not happen to reach it.
+    # Both spellings go in: an exact path settles a concrete candidate, and
+    # its shape settles a `[*]` one. They can never collide, since only a
+    # generalised path contains `[*]`.
+    known = paths.document_paths(processor) | present
+    seen = set(known)
+    seen.update(_shape_of(path) for path in known)
+    records = []
+    for anchor in anchors:
+        records.extend(_schema_records(schema_doc, anchor, seen, depth))
+    return records
+
+
+def _schema_records(schema_doc, anchor, seen, depth=6):
+    """Path records from the schema subtree at `anchor`, minus what is known.
+
+    `seen` is shared across anchors and updated as it goes, so a shape is
+    listed once however many anchors describe it.
+    """
+    if schema_doc is None:
+        return []
+    node = (schema_doc if anchor == ""
+            else schema_mod.node_at(schema_doc, anchor))
+    if node is None:
+        return []
+    records = []
+    for path, kind in schema_mod.paths_under(
+            schema_doc, node, anchor, depth=depth):
+        # A concrete candidate is judged on its own path: `fronts[0]` having
+        # an impulse says nothing about whether `fronts[1]` does, and
+        # suppressing it there hides exactly the "what may I write here" the
+        # listing is for. Only a `[*]` candidate is judged by shape, where any
+        # one real item already demonstrates the shape.
+        key = _shape_of(path) if "[*]" in path else path
+        if key in seen:
+            continue
+        seen.add(key)
+        records.append({
+            "op": OP_PATHS,
+            "path": path,
+            "type": kind,
+            "source": "schema",
+        })
+    return records
+
+
+def _schema_document(args):
+    """The raw schema for a listing, or None.
+
+    Loaded lazily and forgivingly: finalize() is where a bad schema is
+    reported, and failing a listing here would move that error to a line that
+    writes nothing. Loaded per listing rather than cached - a script has few
+    of them and the file is small.
+    """
+    if not getattr(args, "schema", None):
+        return None
+    try:
+        return schema_mod.load_schema(args.schema)
+    except Exception:  # noqa: BLE001 - validation reports the real problem
+        return None
+
+
+def _literal_prefix(path):
+    """The leading segments of `path` before any wildcard or search."""
+    kept = []
+    for segment in path.replace("/", ".").split("."):
+        if not segment or "*" in segment or "[" in segment:
+            break
+        kept.append(segment)
+    return ".".join(kept)
+
+
+def _typed(schema_doc, path, value):
+    """The value's own type, plus the schema's enum where there is one.
+
+    The type comes from the document - it is what is actually there - but a
+    closed set of allowed values is worth carrying over, since it is the
+    difference between knowing a field is a string and knowing which strings
+    it will accept.
+    """
+    kind = _value_type(value)
+    if schema_doc is None:
+        return kind
+    described = schema_mod.describe_type(schema_mod.node_at(schema_doc, path))
+    if "[" in described:
+        return "{} {}".format(kind, described[described.index("["):])
+    return kind
+
+
+def _value_type(value):
+    """The document's own name for a value's type."""
+    if isinstance(value, bool):  # bool is an int subclass; check it first
+        return "boolean"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if value is None:
+        return "null"
+    if yamlio.is_temporal(value):
+        # Checked before the string fallback, and by class rather than by the
+        # `datetime` -> `date` isinstance ordering the obvious version reaches
+        # for: ruamel's date-only scalar subclasses datetime, so that ordering
+        # would label every date a timestamp (issue #41).
+        return "date" if yamlio.is_date_only(value) else "timestamp"
+    return "string"
+
+
+def _no_paths_message(processor, path, file):
+    """Nothing matched a `??` listing - which is itself the discovery tool."""
+    hint = paths.near_miss_hint(processor, path)
+    return (
+        "{!r} matches nothing in {}{}{} (listing creates nothing; widen it - "
+        "`** -> ??` lists every path, `**.key -> ??` finds a key at any "
+        "depth)".format(path, file, "." + hint if hint else "",
+                        paths.whitespace_hint(path)))
 
 
 def _missing_read_message(processor, path, file):
@@ -204,18 +419,50 @@ def apply_ops(args, processor, operations):
     through simply means the mutated document is discarded unwritten.
     """
     records = []
+    #: Identities of the containers this batch itself put into the document.
+    #: A new key under one of them needs no --create (issue #28): the typo
+    #: guard exists to stop `pause_state.situatoin` becoming a field, and a
+    #: mapping the script authored two lines ago has no prior shape for a key
+    #: to be a typo of. Identity, not path text, is what is tracked, so a
+    #: mis-split path can only fail closed.
+    fresh = set()
 
     for op in operations:
         try:
-            records.extend(_apply_one(args, processor, op))
+            new_records = _apply_one(args, processor, op, fresh)
         except (paths.PathError, ops.OpError) as exc:
             # Issue #12: every apply-loop failure names its script line.
             raise _with_line(op.line, exc) from exc
+        records.extend(new_records)
 
     return records
 
 
-def _apply_one(args, processor, op):
+def _remember_fresh(fresh, value):
+    """Note a container the batch just put into the document, by identity.
+
+    The value has to come from the live document, not from a record: records
+    carry schema_mod.to_plain() copies, whose ids belong to throwaway objects.
+    """
+    if isinstance(value, (dict, list)):
+        fresh.add(id(value))
+
+
+def _parent_is_fresh(processor, path, fresh):
+    """True when `path` would add a key to a container this batch created."""
+    parent = paths.parent_of(path)
+    if not parent:
+        return False
+    try:
+        matches = paths.resolve(processor, parent, mustexist=True)
+    except paths.PathError:
+        return False
+    if len(matches) != 1:
+        return False
+    return id(paths.value_of(matches[0])) in fresh
+
+
+def _apply_one(args, processor, op, fresh=()):
     """Apply a single operation; raises without a line prefix (caller adds it)."""
     reason = paths.invalid_path_reason(op.path)
     if reason is not None:
@@ -223,6 +470,9 @@ def _apply_one(args, processor, op):
 
     if op.kind == script_mod.READ:
         return read_op(processor, op, args.file)
+
+    if op.kind == script_mod.PATHS:
+        return paths_op(args, processor, op)
 
     raw_value = op.value
     try:
@@ -232,9 +482,13 @@ def _apply_one(args, processor, op):
         # --create is only for paths that truly do not exist. Multi-match
         # refusals are also PathError; treating them as create would bypass
         # --all and rewrite every match via set_value (issue #10).
-        if not args.create or not _looks_like_missing_path(exc):
+        if not _looks_like_missing_path(exc):
             raise
-        return [create(args, processor, op)]
+        if not args.create and not _parent_is_fresh(processor, op.path, fresh):
+            raise
+        record = create(args, processor, op)
+        _remember_fresh(fresh, record["new"])
+        return [record]
 
     if raw_value == ops.DELETE_SENTINEL:
         return delete_matches(processor, matches, op.path)
@@ -244,14 +498,46 @@ def _apply_one(args, processor, op):
         edit = ops.plan(node.node, raw_value,
                         paths.describe(node, op.path), op.payload)
         edit.commit(node)
+        if edit.op == ops.OP_APPEND:
+            # The appended item is what is new, not the list around it.
+            _remember_fresh(fresh, node.node[-1])
+        elif edit.op == ops.OP_SET:
+            _remember_fresh(fresh, edit.new)
+        old_plain = schema_mod.to_plain(edit.old)
+        new_plain = schema_mod.to_plain(edit.new)
         records.append({
             "op": edit.op,
             "path": edit.path,
-            "old": schema_mod.to_plain(edit.old),
-            "new": schema_mod.to_plain(edit.new),
-            "warning": edit.warning,
+            "old": old_plain,
+            "new": new_plain,
+            "warning": edit.warning or _silent_change_warning(
+                edit, old_plain, new_plain),
         })
     return records
+
+
+def _silent_change_warning(edit, old_plain, new_plain):
+    """Refuse to let a write that changed the document print `X -> X`.
+
+    Reported as a warning rather than a refusal: the write is legitimate, and
+    the only thing wrong with it was that the report gave a caller no reason to
+    look (issue #40). Two values of different types can render identically -
+    a date and the string spelling of that date being the case that prompted
+    this - and a line reading `2026-08-22 -> 2026-08-22` says nothing happened
+    while the file says otherwise.
+    """
+    old_type, new_type = _value_type(edit.old), _value_type(edit.new)
+    if old_type == new_type:
+        return None
+    # Compared as the report will print them, not as the document holds them:
+    # a date str()s to `2026-08-22 00:00:00` and would look distinct from its
+    # own spelling, hiding exactly the collision this exists to catch.
+    if _render_value(old_plain) != _render_value(new_plain):
+        # The types differ but so does the text, so the line already shows it.
+        return None
+    return (
+        "{} changed type ({} -> {}); the values print the same but the "
+        "document changed".format(edit.path, old_type, new_type))
 
 
 def _with_line(line, exc):
@@ -355,6 +641,137 @@ def payload(results, args):
     return body
 
 
+#: Longest value rendering kept verbatim on a human output line. Beyond this a
+#: value is summarised (issue #29): appending one item to a list of sixteen
+#: prose paragraphs echoed all thirty-two, on a tool whose whole premise is
+#: low-token edits. Small collections stay verbatim - `['torch'] -> ['torch',
+#: 'rope']` is short and says everything - so only the floods change.
+#:
+#: This is a per-value budget and a line carries two of them, so it bounds an
+#: edit line at roughly twice this plus the path. 160 allowed ~320 characters
+#: of value on one line, which is not what a low-token tool should call terse.
+MAX_SHOWN = 80
+
+#: How much of a single item to show in an append/remove suffix.
+MAX_ITEM_SHOWN = 60
+
+
+#: Widest path a listing will pad its type column out to. Past this one
+#: monstrous path would indent every other line off the screen.
+MAX_PATH_COLUMN = 44
+
+
+def _path_column(records):
+    """Width to pad listed paths to, so the type column lines up."""
+    widths = [len(r["path"]) for r in records if r["op"] == OP_PATHS]
+    return min(max(widths, default=0), MAX_PATH_COLUMN)
+
+
+def _paths_line(record, width):
+    """`PATH  TYPE  (schema)` - no colon, so a listing is not a read."""
+    line = record["path"].ljust(width)
+    kind = record.get("type") or ""
+    if kind:
+        line = "{}  {}".format(line, kind)
+    if record.get("source") == "schema":
+        line = "{}  (schema)".format(line.rstrip() if not kind else line)
+    return line.rstrip()
+
+
+def _render_value(value):
+    """The human-output rendering of one value, summarised when oversized.
+
+    A newline summarises regardless of length. Output is one line per change,
+    and a value printed raw across several of them emits continuations with no
+    `FILE: PATH` prefix - indistinguishable from a malformed record to anything
+    splitting on newlines, which is how the format is meant to be read
+    (issue #39). Multi-line prose is not an edge case either: the literal block
+    form exists to write it.
+    """
+    if value == "" and isinstance(value, str):
+        # The only value that renders as absence, leaving `campaign   -> X`
+        # with a hole where OLD belongs - indistinguishable from a null, or
+        # from something having gone wrong producing it. Spelled the way it
+        # would be written back into the file (issue #37). Filling in a
+        # template is exactly the run where every OLD is empty.
+        return "''"
+    text = str(value)
+    lines = text.splitlines() or [""]
+    # A single line with a trailing newline is still one line. Block payloads
+    # routinely carry one, and summarising those would be noise.
+    multiline = len(lines) > 1
+    if len(text) <= MAX_SHOWN and not multiline:
+        return lines[0] if text.endswith("\n") else text
+    if isinstance(value, list):
+        return "[{} items]".format(len(value))
+    if isinstance(value, dict):
+        return "{{{} keys}}".format(len(value))
+    if multiline:
+        return "{}... ({} lines, {} chars)".format(
+            _clip(lines[0]), len(lines), len(text))
+    return "{}... ({} chars)".format(text[:MAX_ITEM_SHOWN], len(text))
+
+
+def _clip(text):
+    """One line of a value, shortened to the per-item budget."""
+    return text if len(text) <= MAX_ITEM_SHOWN else text[:MAX_ITEM_SHOWN]
+
+
+def _render_read(value):
+    """A read's value: verbatim unless newlines would break the line contract.
+
+    A read is an explicit request for the value, so length alone never
+    abbreviates one - that distinction is the whole reason reads were exempt
+    from issue #29's summarising. Newlines are different in kind: they break
+    the one-line-per-record shape rather than merely making the line long. The
+    bare single-read form bypasses this entirely and stays verbatim, since it
+    is documented as capturable straight from a shell.
+    """
+    text = str(value)
+    lines = text.splitlines() or [""]
+    if len(lines) <= 1:
+        return lines[0]
+    return "{}... ({} lines, {} chars)".format(
+        _clip(lines[0]), len(lines), len(text))
+
+
+def _change_suffix(record):
+    """Name the one item an abbreviated append or remove touched.
+
+    Once the lists are counts, the answer to "did my item land?" has to come
+    from somewhere. It is derived from the record rather than stored on it, so
+    the JSON shape is unchanged: an append puts its item last, and -ITEM removes
+    exactly one element, so the first index where old and new differ is it.
+    """
+    old, new = record.get("old"), record.get("new")
+    if not isinstance(old, list) or not isinstance(new, list):
+        return ""
+    if len(str(new)) <= MAX_SHOWN and len(str(old)) <= MAX_SHOWN:
+        return ""
+    if record["op"] == ops.OP_APPEND and new:
+        return " (appended {})".format(_render_item(new[-1]))
+    if record["op"] == ops.OP_REMOVE:
+        removed = _first_difference(old, new)
+        if removed is not None:
+            return " (removed {})".format(_render_item(removed))
+    return ""
+
+
+def _first_difference(old, new):
+    """The element `new` is missing, or None if the lists do not differ that way."""
+    for index, item in enumerate(old):
+        if index >= len(new) or new[index] != item:
+            return item
+    return None
+
+
+def _render_item(item):
+    text = str(item)
+    if len(text) <= MAX_ITEM_SHOWN:
+        return text
+    return "{}...".format(text[:MAX_ITEM_SHOWN])
+
+
 def report(results, args):
     """Emit results in either human or JSON form."""
     if args.json:
@@ -369,18 +786,35 @@ def report(results, args):
     # lines, tells the reader nothing about which path it came from.
     if len(records) == 1 and records[0]["op"] == OP_READ:
         print(records[0]["value"])
+        # Still warned about, on stderr, so the bare stdout value stays
+        # capturable: a read of a document that fails its schema is exactly
+        # the case issue #42 stopped refusing, and it must not go unmentioned.
+        _warn_violations(results)
         return
 
     prefix = "[dry-run] " if args.dry_run else ""
+    width = _path_column(records)
     for record in records:
-        if record["op"] == OP_READ:
-            print("{}: {}".format(record["path"], record["value"]))
+        if record["op"] == OP_PATHS:
+            print(_paths_line(record, width))
             continue
-        shown = "(deleted)" if record["op"] == ops.OP_DELETE else record["new"]
-        print("{}{}: {}  {} -> {}".format(
-            prefix, args.file, record["path"], record["old"], shown))
+        if record["op"] == OP_READ:
+            # Length never abbreviates a read - it is an explicit request for
+            # the value. Only newlines do, and only here: the single-read form
+            # above is documented as capturable and stays verbatim.
+            print("{}: {}".format(record["path"], _render_read(record["value"])))
+            continue
+        shown = ("(deleted)" if record["op"] == ops.OP_DELETE
+                 else _render_value(record["new"]))
+        print("{}{}: {}  {} -> {}{}".format(
+            prefix, args.file, record["path"],
+            _render_value(record["old"]), shown, _change_suffix(record)))
         if record["warning"]:
             print("WARNING: {}".format(record["warning"]))
+    _warn_violations(results)
+
+
+def _warn_violations(results):
     for violation in results["schema_violations"]:
         print("WARNING: schema: {}".format(violation), file=sys.stderr)
 
@@ -408,23 +842,14 @@ def finalize(args, data, records):
     a document that was rolled back. A read-only script writes nothing at all,
     so it also fires no hook: there is no new state for one to react to.
     """
-    violations = []
-    if args.schema:
-        try:
-            validator = schema_mod.compile_schema(args.schema)
-        except schema_mod.SchemaError as exc:
-            return fail(
-                "{} (nothing was written)".format(_describe(exc)), args.json)
-        violations = schema_mod.validate(validator, data)
-        if violations and args.schema_mode == "error":
-            return fail(
-                "schema validation failed: {} (fix the document, or "
-                "--schema-mode warn to write anyway; nothing was written)"
-                .format("; ".join(violations)), args.json)
+    read_only = all(r["op"] in (OP_READ, OP_PATHS) for r in records)
+    violations, refusal = _check_schema(args, data, read_only)
+    if refusal is not None:
+        return fail(refusal, args.json)
 
     results = {"records": records, "schema_violations": violations}
 
-    if args.dry_run or all(r["op"] == OP_READ for r in records):
+    if args.dry_run or read_only:
         report(results, args)
         return 0
 
@@ -442,6 +867,44 @@ def finalize(args, data, records):
 
     report(results, args)
     return 0
+
+
+def _check_schema(args, data, read_only):
+    """Validate if asked to. Returns (violations, refusal-message or None).
+
+    A read-only script is never refused. Validation guards a write, and a
+    script of reads and `??` listings makes none: the document is exactly as it
+    was found, so reporting a violation it already had as a failed operation
+    confuses "your file is invalid" with "your operation was rejected" - and
+    then prints nothing, because a refusal suppresses the answer (issue #42).
+
+    That mattered most where it hurt most. `??` exists to discover what a
+    document may hold, and a file that fails validation is exactly when a
+    caller needs to look inside it. The recovery was to drop --schema, which
+    also drops the schema-defined paths from the listing, so the answer got
+    worse at the moment it mattered. The violations are still reported - as
+    warnings, alongside the answer, rather than instead of it.
+
+    A schema that will not compile is treated the same way on a read, for the
+    same reason: a broken schema file is not a reason to refuse to show a value.
+    """
+    if not args.schema:
+        return [], None
+    try:
+        validator = schema_mod.compile_schema(args.schema)
+    except schema_mod.SchemaError as exc:
+        if read_only:
+            return [_describe(exc)], None
+        return [], "{} (nothing was written)".format(_describe(exc))
+
+    violations = schema_mod.validate(validator, data)
+    if violations and args.schema_mode == "error" and not read_only:
+        # The advice fits only a write, which is now the only case that gets it.
+        return violations, (
+            "schema validation failed: {} (fix the document, or --schema-mode "
+            "warn to write anyway; nothing was written)".format(
+                "; ".join(violations)))
+    return violations, None
 
 
 def use_utf8_output():

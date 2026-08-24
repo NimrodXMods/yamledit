@@ -27,7 +27,15 @@ SEPARATOR = "->"
 #: Value that means "read this path instead of writing it".
 READ_SENTINEL = "?"
 
+#: Value that means "list the paths this expression matches, without their
+#: values". Discovery is otherwise only possible by reading the raw file, which
+#: is the anti-pattern this tool exists to remove (issue #27) - and `** -> ?`
+#: is no answer on a populated document, where echoing every leaf value costs
+#: more than the file itself.
+PATHS_SENTINEL = "??"
+
 READ = "read"
+PATHS = "paths"
 WRITE = "write"
 
 #: `[OP]@[@][<]NAME` - the operator is optional (a bare block is an absolute
@@ -75,6 +83,9 @@ def parse(text):
         path, value = _split(stripped, number)
         if value == READ_SENTINEL:
             operations.append(Op(path, value, READ, number))
+            continue
+        if value == PATHS_SENTINEL:
+            operations.append(Op(path, value, PATHS, number))
             continue
 
         match = _BLOCK_RE.match(value)
@@ -167,7 +178,27 @@ def _load(body, as_yaml, number):
     try:
         return ops._load_yaml_fragment(body + "\n")
     except Exception as exc:  # noqa: BLE001 - any parse failure is the caller's
-        return _fail(number, "invalid YAML: {}".format(exc))
+        return _fail(number, _yaml_body_error(exc))
+
+
+def _yaml_body_error(exc):
+    """Name the sigil that fixes a `@@` body that is really prose (issue #34).
+
+    Reaching for @@ on prose is a natural mistake - the sigils differ by one
+    character, and prose is full of colons. What came back was ruamel's parser
+    talking, with a caret diagram and no mention of the single-@ form that
+    fixes it, so the likely next move is re-quoting the prose or escaping the
+    colon. Both fail again.
+
+    The two sigils are orthogonal axes, not an escaping problem, so the message
+    points at the axis: one @ is literal text, two is a YAML document. That is
+    the whole reason the block form exists - nothing inside it needs escaping.
+    """
+    return (
+        "the @@ body is parsed as a YAML document and does not parse ({}). "
+        "For prose, use one @ instead of two: `path -> @END ... END` stores "
+        "the text exactly as written, colons and all. Two @ is only for a "
+        "YAML document.".format(ops._fragment_error_detail(exc)))
 
 
 def _fail(number, message):

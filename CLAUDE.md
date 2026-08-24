@@ -77,6 +77,19 @@ Five modules under `src/yamledit/`, each with one job:
 - **`ruamel` is a PEP 420 namespace package** and `zipimport` cannot load those. `build.py`
   synthesizes `ruamel/__init__.py` into the staging tree. This is the most likely thing to break
   after a dependency bump, which is why it is detected rather than hard-coded.
+- **`yamlio` replaces yamlpath's timestamp representer**, and that override is load-bearing:
+  without it an offset-zoned timestamp gains its own offset on every save — `09:30+05:30` to
+  `15:00`, then `20:30` — reaching keys nobody edited, since a save rewrites the whole document.
+  yamlpath's patch predates the current ruamel: its constructor keeps the wall-clock time from an
+  already-offset-aware `create_timestamp()`, and its representer then adds the offset back as
+  though the value had been normalised to UTC. Stock ruamel round trips these correctly, so if the
+  patch is ever dropped or fixed upstream the override stays correct — it is a whole replacement,
+  not an adjustment. `tests/test_roundtrip.py` pins it. See issue #45.
+- **Dates and timestamps are not strings.** ruamel's date-only scalar is a `datetime` *subclass*,
+  so `isinstance(v, datetime.date)` cannot tell the two apart and the natural
+  `datetime`-before-`date` ordering calls every date a timestamp; `yamlio.is_date_only()` tests the
+  class instead. `.isoformat()` is equally unsafe for display: it invents a midnight for a date and
+  silently drops the zone, which ruamel parks off `tzinfo`. Read them through `yamlio.spell()`.
 - **The bundle must stay pure Python.** `build.py` fails the build if any `.exe`/`.so`/`.pyd`/`.dll`
   reaches the staged tree, and ships `.py` sources rather than `.pyc` (bytecode is pinned to one
   interpreter's magic number). This is also why `jsonschema` and `pydantic` are disqualified as
@@ -130,6 +143,10 @@ Five modules under `src/yamledit/`, each with one job:
   validation sits between mutation and write; the file is written last. Any failure at any
   stage means the file is never touched — `tests/test_cli.py::test_batch_is_atomic` asserts the
   file is byte-identical.
+- A read-only script is never refused by `--schema` either: validation guards a write, and a
+  script of reads and `??` listings makes none, so a violation the document already had is a
+  warning alongside the answer rather than a refusal that suppresses it (issue #42). A schema
+  that will not compile is treated the same way on a read.
 - A read-only script writes nothing and therefore fires no hook, and `YAMLEDIT_PATHS` excludes
   reads: it names what changed, and a hook rebuilding a rendered view must not refresh on paths
   nothing touched.

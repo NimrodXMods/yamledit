@@ -214,3 +214,69 @@ def test_a_dotted_block_name_is_a_delimiter_not_a_path():
     """The rule is exceptionless, so +@notes.yaml opens a block."""
     ops = parse("note -> +@notes.yaml\nbody\nnotes.yaml\n")
     assert ops[0].payload == "body"
+
+
+# Issue #27: `??` is discovery, so it has to parse as its own kind rather than
+# as a write of the literal string "??".
+def test_a_double_question_mark_parses_as_a_paths_listing():
+    ops = parse("current_location.** -> ??\n")
+    assert ops[0].kind == script.PATHS
+    assert ops[0].path == "current_location.**"
+
+
+def test_a_single_question_mark_is_still_a_read():
+    assert parse("hp -> ?\n")[0].kind == script.READ
+
+
+def test_a_longer_question_run_is_an_ordinary_value():
+    """Only the exact sentinel is special; '???' is a string."""
+    op = parse("note -> ???\n")[0]
+    assert op.kind == script.WRITE
+    assert op.value == "???"
+
+
+# --- a @@ body that is really prose (issue #34) --------------------------
+
+PROSE = ('pause_state.situation -> @@SIT\n'
+         'Night. The party cracked the seal.\n'
+         'The Wound "knows" it. Next: they must run.\n'
+         'SIT\n')
+
+
+def _prose_error():
+    with pytest.raises(script.ScriptError) as caught:
+        parse(PROSE)
+    return str(caught.value)
+
+
+def test_a_prose_body_under_two_sigils_names_the_one_sigil_form():
+    """The fix is dropping a sigil, which the raw parser error never said."""
+    message = _prose_error()
+    assert "one @ instead of two" in message
+    assert "@END ... END" in message
+
+
+def test_it_still_says_what_the_parser_objected_to():
+    assert "mapping values are not allowed here" in _prose_error()
+
+
+def test_it_does_not_suggest_escaping():
+    """The sigils are orthogonal axes; nothing inside a block needs escaping."""
+    message = _prose_error().lower()
+    assert "escap" not in message and "quote" not in message
+
+
+def test_the_caret_diagram_is_gone():
+    """ruamel's multi-line diagram names '<unicode string>', which is noise."""
+    message = _prose_error()
+    assert "<unicode string>" not in message
+    assert "^" not in message
+
+
+def test_the_line_number_survives():
+    assert _prose_error().startswith("line 1:")
+
+
+def test_a_genuine_yaml_body_still_parses():
+    op = parse("stats -> @@S\nstr: 16\ndex: 12\nS\n")[0]
+    assert op.payload == {"str": 16, "dex": 12}
